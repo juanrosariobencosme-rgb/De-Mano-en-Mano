@@ -27,6 +27,8 @@ import { UserRole, UserSession } from '../types';
 const REGISTERED_ACCOUNTS_KEY = 'mano_a_mano_accounts_v1';
 const REMEMBERED_LOGIN_KEY = 'mano_a_mano_remembered_login_v1';
 const PASSWORD_HASH_ITERATIONS = 120_000;
+const LOCAL_TEST_ACCOUNTS_ENABLED =
+  import.meta.env.DEV || import.meta.env.VITE_ENABLE_TEMPORARY_ACCOUNTS === 'true';
 
 interface SavedAccount {
   session: UserSession;
@@ -121,7 +123,7 @@ interface LocalTestAccount {
   session: UserSession;
 }
 
-const LOCAL_TEST_ACCOUNTS: LocalTestAccount[] = import.meta.env.DEV
+const LOCAL_TEST_ACCOUNTS: LocalTestAccount[] = LOCAL_TEST_ACCOUNTS_ENABLED
   ? [
       {
         email: 'productor@mano.test',
@@ -419,7 +421,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setAuthError('');
     setIsSubmitting(true);
     try {
-      if (import.meta.env.DEV) await ensureLocalTestAccounts();
+      if (LOCAL_TEST_ACCOUNTS_ENABLED) await ensureLocalTestAccounts();
       const matched = await loadSavedAccount(identifier, password);
       if (!matched) {
         setAuthError('No encontramos una cuenta con esos datos en este dispositivo.');
@@ -601,14 +603,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
           <GoogleAuthPanel onAuthenticate={onAuthenticate} />
 
-          {import.meta.env.DEV && (
+          {LOCAL_TEST_ACCOUNTS_ENABLED && (
             <section className="mt-5 rounded-2xl border border-dashed border-leaf-green/50 bg-light-green/25 p-4">
               <div className="mb-3 flex items-start gap-2">
                 <CircleHelp className="mt-0.5 h-4 w-4 shrink-0 text-forest-green" />
                 <div>
                   <h2 className="text-xs font-bold text-forest-green">Accesos temporales de desarrollo</h2>
                   <p className="mt-0.5 text-[11px] leading-4 text-on-surface-variant">
-                    Solo existen en este navegador y no se incluyen en la versión publicada.
+                    Acceso de prueba local, sin registro. Los datos quedan guardados solo en este dispositivo.
                   </p>
                 </div>
               </div>

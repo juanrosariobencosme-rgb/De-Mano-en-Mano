@@ -12,6 +12,7 @@ El proyecto ya incluye tanto la compilación web optimizada (`dist/`) con soport
    ```bash
    npm run build:android
    ```
+   Esta compilación Android habilita los accesos temporales de prueba; cada dispositivo guarda sus cuentas localmente. La compilación web normal no incluye esos accesos.
 3. Genera el APK o AAB desde la carpeta `android/`:
    - **APK instalable directo (para descarga desde tu página web):**
      ```bash
