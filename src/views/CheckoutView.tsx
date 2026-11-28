@@ -7,7 +7,6 @@ import {
   CreditCard,
   Handshake,
   Info,
-  Landmark,
   Map as MapIcon,
   Navigation,
   PackageCheck,
@@ -21,7 +20,6 @@ import {
   getLocationCoords,
   getMunicipalitiesByProvince,
 } from '../data/dominicanLocations';
-import { SEED_PRODUCERS } from '../data/seedData';
 import {
   CartItem,
   DeliveryMethod,
@@ -56,11 +54,11 @@ function parseSessionProvince(loc: string): { province: string; municipality: st
       );
       return {
         province: matched.name,
-        municipality: muniMatch || matched.municipalities[0],
+        municipality: muniMatch || '',
       };
     }
   }
-  return { province: 'Distrito Nacional', municipality: 'Santo Domingo de Guzmán' };
+  return { province: '', municipality: '' };
 }
 
 export const CheckoutView: React.FC<CheckoutViewProps> = ({
@@ -72,8 +70,8 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
 }) => {
   const defaultLoc = useMemo(() => parseSessionProvince(session.location), [session.location]);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
-  const [fullName, setFullName] = useState(session.name || 'María Gómez');
-  const [phone, setPhone] = useState(session.phone || '829-555-1234');
+  const [fullName, setFullName] = useState(session.name || '');
+  const [phone, setPhone] = useState(session.phone || '');
   const [province, setProvince] = useState(defaultLoc.province);
   const [municipality, setMunicipality] = useState(defaultLoc.municipality);
   const [deliveryWindow, setDeliveryWindow] = useState<'manana' | 'tarde'>('manana');
@@ -81,13 +79,12 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
 
   const handleProvinceChange = (newProv: string) => {
     setProvince(newProv);
-    const list = getMunicipalitiesByProvince(newProv);
-    setMunicipality(list[0] || '');
+    setMunicipality('');
   };
-  const [address, setAddress] = useState('Calle Principal #14, Urbanización del Valle');
-  const [referencePoint, setReferencePoint] = useState('Frente a la pequeña plaza comercial');
+  const [address, setAddress] = useState('');
+  const [referencePoint, setReferencePoint] = useState('');
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>('domicilio');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('contra_entrega');
+  const paymentMethod: PaymentMethod = 'contra_entrega';
   const [formError, setFormError] = useState<string | null>(null);
 
   const lineItems = useMemo(() => {
@@ -126,14 +123,14 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
 
   const paymentLabels: Record<PaymentMethod, string> = {
     contra_entrega: 'Pago contra entrega en efectivo',
-    transferencia: 'Transferencia bancaria (BHD León / Banreservas)',
-    tarjeta: 'Tarjeta de crédito o débito (•4892)',
+    transferencia: 'Transferencia bancaria',
+    tarjeta: 'Tarjeta',
   };
 
   const handleNext = () => {
     if (step === 1) {
-      if (!fullName.trim() || !phone.trim() || !address.trim()) {
-        setFormError('Completa tu nombre, teléfono y dirección exacta para continuar.');
+      if (!fullName.trim() || !phone.trim() || !address.trim() || !province || !municipality) {
+        setFormError('Completa tu nombre, teléfono, dirección, provincia y municipio para continuar.');
         return;
       }
       setFormError(null);
@@ -149,7 +146,22 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       return;
     }
 
-    const randomCode = Math.floor(84921 + Math.random() * 900);
+    const unavailableItem = cart.find((item) => {
+      const product = products.find((entry) => entry.id === item.productId);
+      return (
+        !product ||
+        product.paused ||
+        product.stock <= 5 ||
+        item.quantity > product.stock
+      );
+    });
+    if (unavailableItem) {
+      setFormError(
+        'Hay un producto pausado o con existencias insuficientes. Vuelve al carrito para ajustar tu pedido.'
+      );
+      return;
+    }
+
     const initials = fullName
       .split(' ')
       .map((p) => p[0])
@@ -157,27 +169,32 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       .join('')
       .toUpperCase();
 
-    const orderId = `MM-${randomCode}`;
+    const orderId = `MM-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const firstProduct = lineItems[0]?.product;
-    const producer = SEED_PRODUCERS.find((p) => p.id === firstProduct?.producerId) || SEED_PRODUCERS[0];
+    if (!firstProduct) {
+      setFormError('No hay productos válidos para crear el pedido.');
+      return;
+    }
     const origCoords = getLocationCoords(
-      firstProduct?.province || producer.province,
-      firstProduct?.location.split(',')[0]?.trim()
+      firstProduct.province,
+      firstProduct.location.split(',')[0]?.trim()
     );
     const destCoords = getLocationCoords(province, municipality);
 
     const newOrder: Order = {
       id: orderId,
+      createdAt: new Date().toISOString(),
       createdAtLabel: 'Ahora mismo',
       status: 'nuevo',
-      producerId: producer.id,
+      producerId: firstProduct.producerId,
       buyerName: fullName.trim(),
-      buyerInitials: initials || 'MM',
+      buyerEmail: session.email,
+      buyerInitials: initials,
       buyerPhone: phone.trim(),
       buyerAddress:
         deliveryMethod === 'domicilio'
           ? address.trim()
-          : 'Retiro en Centro de Acopio Comunitario',
+          : 'Retiro coordinado con el productor',
       province,
       municipality,
       referencePoint: referencePoint.trim(),
@@ -186,28 +203,23 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       deliveryCost,
       subtotal,
       total,
-      estimatedDelivery:
-        deliveryMethod === 'domicilio'
-          ? `En preparación · Ventana ${deliveryWindow === 'manana' ? '8:00 AM - 12:00 PM' : '2:00 PM - 6:00 PM'}`
-          : 'Disponible mañana, 9:00 AM - 5:00 PM',
+      estimatedDelivery: 'Pendiente de confirmación del productor',
       tracking: {
         orderId,
-        producerId: producer.id,
-        originName: producer.farmName,
-        originLocation: producer.location,
+        producerId: firstProduct.producerId,
+        originName: firstProduct.farmName,
+        originLocation: firstProduct.location,
         originCoords: origCoords,
         destinationCoords: destCoords,
         currentCoords: origCoords,
-        progressPercent: 15,
-        etaMinutes: 45,
-        distanceKm: 34.5,
-        driverName: producer.hasFreight
-          ? `${producer.name} (Flete Directo)`
-          : `${producer.farmName} · Despacho`,
-        driverPhone: producer.phone,
-        vehicleLabel: producer.freightNote || 'Transporte agrícola verificado',
-        currentCheckpoint: `Confirmado en ${producer.farmName} (${producer.location})`,
-        updatedAt: 'Ahora mismo',
+        progressPercent: 0,
+        etaMinutes: 0,
+        distanceKm: 0,
+        driverName: '',
+        driverPhone: '',
+        vehicleLabel: 'Pendiente de confirmación',
+        currentCheckpoint: 'Esperando confirmación del productor',
+        updatedAt: new Date().toISOString(),
       },
       items: lineItems.map(({ product, quantity, subtotal: itemSub }) => ({
         productId: product.id,
@@ -301,7 +313,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                 type="text"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="Ej. Juan Pérez"
+                placeholder="Tu nombre completo"
                 className="bg-transparent w-full outline-none text-sm text-on-surface"
               />
             </div>
@@ -317,7 +329,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                 type="tel"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder="Ej. 809-000-0000"
+                placeholder="Tu número de teléfono"
                 className="bg-transparent w-full outline-none text-sm text-on-surface"
               />
             </div>
@@ -335,6 +347,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                   onChange={(e) => handleProvinceChange(e.target.value)}
                   className="bg-transparent w-full outline-none text-sm text-on-surface"
                 >
+                  <option value="">Selecciona una provincia</option>
                   {DR_PROVINCES.map((p) => (
                     <option key={p.name} value={p.name}>
                       {p.name}
@@ -354,7 +367,9 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                   value={municipality}
                   onChange={(e) => setMunicipality(e.target.value)}
                   className="bg-transparent w-full outline-none text-sm text-on-surface"
+                  disabled={!province}
                 >
+                  <option value="">Selecciona un municipio</option>
                   {municipalities.map((m) => (
                     <option key={m} value={m}>
                       {m}
@@ -504,20 +519,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             </h2>
           </div>
 
-          <label
-            className={`flex items-center gap-3.5 p-4 rounded-xl cursor-pointer transition-colors border ${
-              paymentMethod === 'contra_entrega'
-                ? 'bg-light-green/30 border-leaf-green'
-                : 'bg-surface-container-low border-transparent'
-            }`}
-          >
-            <input
-              type="radio"
-              name="payment_method"
-              checked={paymentMethod === 'contra_entrega'}
-              onChange={() => setPaymentMethod('contra_entrega')}
-              className="accent-forest-green"
-            />
+          <div className="flex items-center gap-3.5 p-4 rounded-xl border bg-light-green/30 border-leaf-green">
             <Handshake className="w-5 h-5 text-forest-green shrink-0" />
             <div className="flex flex-col">
               <span className="font-headline font-bold text-sm text-on-surface">
@@ -527,71 +529,10 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                 Paga en efectivo al recibir tu pedido en casa.
               </span>
             </div>
-          </label>
-
-          <label
-            className={`flex items-center gap-3.5 p-4 rounded-xl cursor-pointer transition-colors border ${
-              paymentMethod === 'transferencia'
-                ? 'bg-light-green/30 border-leaf-green'
-                : 'bg-surface-container-low border-transparent'
-            }`}
-          >
-            <input
-              type="radio"
-              name="payment_method"
-              checked={paymentMethod === 'transferencia'}
-              onChange={() => setPaymentMethod('transferencia')}
-              className="accent-forest-green"
-            />
-            <Landmark className="w-5 h-5 text-forest-green shrink-0" />
-            <div className="flex flex-col">
-              <span className="font-headline font-bold text-sm text-on-surface">
-                Transferencia bancaria
-              </span>
-              <span className="text-xs text-on-surface-variant">
-                BHD León / Banreservas con comprobante directo.
-              </span>
-            </div>
-          </label>
-
-          <label
-            className={`flex items-center gap-3.5 p-4 rounded-xl cursor-pointer transition-colors border ${
-              paymentMethod === 'tarjeta'
-                ? 'bg-light-green/30 border-leaf-green'
-                : 'bg-surface-container-low border-transparent'
-            }`}
-          >
-            <input
-              type="radio"
-              name="payment_method"
-              checked={paymentMethod === 'tarjeta'}
-              onChange={() => setPaymentMethod('tarjeta')}
-              className="accent-forest-green"
-            />
-            <CreditCard className="w-5 h-5 text-forest-green shrink-0" />
-            <div className="flex flex-col">
-              <span className="font-headline font-bold text-sm text-on-surface">
-                Tarjeta de crédito o débito
-              </span>
-              <span className="text-xs text-on-surface-variant">
-                Pago cifrado con verificación inmediata.
-              </span>
-            </div>
-          </label>
-
-          {paymentMethod === 'transferencia' && (
-            <div className="bg-light-green/35 border border-leaf-green/25 rounded-xl p-3.5 text-xs space-y-1">
-              <p className="font-bold text-forest-green">
-                Cuentas autorizadas para transferencia directa
-              </p>
-              <p className="text-on-surface-variant">
-                Banreservas: <span className="font-mono font-semibold text-on-surface">960-441820-3</span> · BHD: <span className="font-mono font-semibold text-on-surface">210-994012-7</span>
-              </p>
-              <p className="text-on-surface-variant">
-                Envía el comprobante al chat del productor tras confirmar el pedido.
-              </p>
-            </div>
-          )}
+          </div>
+          <p className="text-xs text-on-surface-variant">
+            Actualmente no hay pasarela de pago con tarjeta ni cuentas bancarias configuradas.
+          </p>
         </section>
       )}
 

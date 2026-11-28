@@ -4,12 +4,14 @@ import {
   BadgeCheck,
   Building2,
   CheckCircle2,
+  CircleHelp,
   Eye,
   EyeOff,
   Lock,
   Mail,
   MapPin,
   Phone,
+  Shield,
   ShieldCheck,
   ShoppingCart,
   Sprout,
@@ -18,46 +20,381 @@ import {
   UserCheck,
   UserPlus,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { DR_PROVINCES, getMunicipalitiesByProvince } from '../data/dominicanLocations';
 import { UserRole, UserSession } from '../types';
 
 const REGISTERED_ACCOUNTS_KEY = 'mano_a_mano_accounts_v1';
+const REMEMBERED_LOGIN_KEY = 'mano_a_mano_remembered_login_v1';
+const PASSWORD_HASH_ITERATIONS = 120_000;
 
-function loadSavedAccount(identifier: string): UserSession | null {
+interface SavedAccount {
+  session: UserSession;
+  salt: string;
+  passwordHash: string;
+}
+
+function readSavedAccounts(): SavedAccount[] {
   try {
     const raw = localStorage.getItem(REGISTERED_ACCOUNTS_KEY);
-    if (!raw) return null;
-    const list = JSON.parse(raw) as UserSession[];
-    const q = identifier.trim().toLowerCase();
-    return (
-      list.find(
-        (acc) =>
-          acc.email.toLowerCase() === q ||
-          acc.phone.replace(/\D/g, '') === q.replace(/\D/g, '')
-      ) || null
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (account): account is SavedAccount =>
+        Boolean(account) &&
+        typeof account === 'object' &&
+        'session' in account &&
+        'salt' in account &&
+        'passwordHash' in account
     );
   } catch {
-    return null;
+    return [];
   }
 }
 
-function saveAccount(session: UserSession) {
-  try {
-    const raw = localStorage.getItem(REGISTERED_ACCOUNTS_KEY);
-    const list: UserSession[] = raw ? (JSON.parse(raw) as UserSession[]) : [];
-    const next = [
-      session,
-      ...list.filter(
-        (acc) => acc.email.toLowerCase() !== session.email.toLowerCase()
-      ),
-    ];
-    localStorage.setItem(REGISTERED_ACCOUNTS_KEY, JSON.stringify(next.slice(0, 20)));
-  } catch {
-    // Ignore storage errors
+function encodeBase64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+async function hashPassword(password: string, salt: Uint8Array): Promise<string> {
+  const saltCopy = new Uint8Array(salt.length);
+  saltCopy.set(salt);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: saltCopy.buffer, iterations: PASSWORD_HASH_ITERATIONS, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return encodeBase64(new Uint8Array(bits));
+}
+
+async function loadSavedAccount(
+  identifier: string,
+  password: string
+): Promise<UserSession | null> {
+  const normalized = identifier.trim().toLowerCase();
+  const account = readSavedAccounts().find(
+    ({ session }) =>
+      session.email.toLowerCase() === normalized ||
+      session.phone.replace(/\D/g, '') === normalized.replace(/\D/g, '')
+  );
+  if (!account) return null;
+  const salt = Uint8Array.from(atob(account.salt), (character) => character.charCodeAt(0));
+  const actualHash = await hashPassword(password, salt);
+  return actualHash === account.passwordHash ? account.session : null;
+}
+
+async function saveAccount(
+  session: UserSession,
+  password: string
+): Promise<boolean> {
+  const accounts = readSavedAccounts();
+  const email = session.email.trim().toLowerCase();
+  const phone = session.phone.replace(/\D/g, '');
+  if (accounts.some(
+    ({ session: saved }) =>
+      saved.email.toLowerCase() === email ||
+      saved.phone.replace(/\D/g, '') === phone
+  )) {
+    return false;
+  }
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  accounts.push({
+    session,
+    salt: encodeBase64(salt),
+    passwordHash: await hashPassword(password, salt),
+  });
+  localStorage.setItem(REGISTERED_ACCOUNTS_KEY, JSON.stringify(accounts));
+  return true;
+}
+
+interface LocalTestAccount {
+  email: string;
+  password: string;
+  session: UserSession;
+}
+
+const LOCAL_TEST_ACCOUNTS: LocalTestAccount[] = import.meta.env.DEV
+  ? [
+      {
+        email: 'productor@mano.test',
+        password: 'Productor-Local-2026!',
+        session: {
+          isAuthenticated: false,
+          role: 'producer',
+          name: 'Productor de prueba',
+          email: 'productor@mano.test',
+          phone: '8095550201',
+          location: 'Santiago, Santiago',
+          farmName: 'Finca de prueba',
+          hasFreight: false,
+        },
+      },
+      {
+        email: 'comprador@mano.test',
+        password: 'Comprador-Local-2026!',
+        session: {
+          isAuthenticated: false,
+          role: 'buyer',
+          name: 'Comprador de prueba',
+          email: 'comprador@mano.test',
+          phone: '8095550202',
+          location: 'Santiago, Santiago',
+        },
+      },
+    ]
+  : [];
+
+async function ensureLocalTestAccounts(): Promise<void> {
+  const savedEmails = new Set(
+    readSavedAccounts().map(({ session }) => session.email.toLowerCase())
+  );
+  for (const account of LOCAL_TEST_ACCOUNTS) {
+    if (savedEmails.has(account.email)) continue;
+    const saved = await saveAccount(account.session, account.password);
+    if (!saved) {
+      throw new Error(`No se pudo preparar la cuenta local ${account.email}.`);
+    }
+    savedEmails.add(account.email);
   }
 }
 
-/* ==================== DEDICATED LOGIN VIEW ==================== */
+/* ==================== GOOGLE SIGN-IN AND FIRST-LOGIN PROFILE ==================== */
+interface GoogleAuthPanelProps {
+  onAuthenticate: (session: UserSession) => void;
+  defaultRole?: UserRole;
+}
+
+const GoogleAuthPanel: React.FC<GoogleAuthPanelProps> = ({
+  onAuthenticate,
+  defaultRole = 'buyer',
+}) => {
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [role, setRole] = useState<UserRole>(defaultRole);
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [farmName, setFarmName] = useState('');
+  const [province, setProvince] = useState('');
+  const [municipality, setMunicipality] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [googleError, setGoogleError] = useState('');
+  const municipalities = getMunicipalitiesByProvince(province);
+
+  const handleGoogleSignIn = async () => {
+    setIsSubmitting(true);
+    setGoogleError('');
+    setRole(defaultRole);
+    try {
+      const { signInWithGoogle } = await import('../services/googleAuth');
+      const result = await signInWithGoogle();
+      if (result.session) {
+        onAuthenticate(result.session);
+        return;
+      }
+      setGoogleUser(result.user);
+      setName(result.user.displayName || '');
+    } catch (error) {
+      const { getGoogleAuthErrorMessage } = await import('../services/googleAuth');
+      setGoogleError(getGoogleAuthErrorMessage(error));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleProfileSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!googleUser) return;
+    setIsSubmitting(true);
+    setGoogleError('');
+    const profile: Omit<UserSession, 'isAuthenticated'> =
+      role === 'producer'
+        ? {
+            role,
+            name: name.trim(),
+            email: googleUser.email || '',
+            phone: phone.trim(),
+            location: `${municipality}, ${province}`,
+            farmName: farmName.trim(),
+            hasFreight: false,
+          }
+        : {
+            role,
+            name: name.trim(),
+            email: googleUser.email || '',
+            phone: phone.trim(),
+            location: `${municipality}, ${province}`,
+          };
+    try {
+            const { saveGoogleProfile } = await import('../services/googleAuth');
+      const session = await saveGoogleProfile(googleUser, profile);
+      onAuthenticate(session);
+    } catch (error) {
+            const { getGoogleAuthErrorMessage } = await import('../services/googleAuth');
+      setGoogleError(getGoogleAuthErrorMessage(error));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCancelProfile = async () => {
+    setGoogleError('');
+    setIsSubmitting(true);
+    try {
+      const { signOutGoogleUser } = await import('../services/googleAuth');
+      await signOutGoogleUser();
+      setGoogleUser(null);
+    } catch (error) {
+      const { getGoogleAuthErrorMessage } = await import('../services/googleAuth');
+      setGoogleError(getGoogleAuthErrorMessage(error));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      {!googleUser ? (
+        <button
+          type="button"
+          onClick={() => void handleGoogleSignIn()}
+          disabled={isSubmitting}
+          className="w-full h-12 rounded-xl border border-outline-variant/50 bg-pure-white text-on-surface font-semibold text-sm hover:bg-surface-container-low transition-colors flex items-center justify-center gap-3 disabled:opacity-60 cursor-pointer"
+        >
+          <span className="font-headline font-extrabold text-lg text-[#4285F4]" aria-hidden="true">
+            G
+          </span>
+          {isSubmitting ? 'Conectando con Google…' : 'Continuar con Google'}
+        </button>
+      ) : (
+        <form
+          onSubmit={(event) => void handleProfileSubmit(event)}
+          className="rounded-2xl border border-primary/15 bg-light-green/35 p-4 sm:p-5 flex flex-col gap-3.5"
+        >
+          <div>
+            <h3 className="font-headline font-bold text-on-surface">
+              Completa tu perfil
+            </h3>
+            <p className="text-xs text-on-surface-variant mt-1">
+              {googleUser.email} · elige cómo usarás Mano a Mano.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            {(['buyer', 'producer'] as const).map((nextRole) => (
+              <button
+                key={nextRole}
+                type="button"
+                onClick={() => setRole(nextRole)}
+                aria-pressed={role === nextRole}
+                className={`rounded-xl border px-3 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
+                  role === nextRole
+                    ? 'border-forest-green bg-pure-white text-forest-green'
+                    : 'border-outline-variant/50 text-on-surface-variant'
+                }`}
+              >
+                {nextRole === 'producer' ? 'Productor' : 'Comprador'}
+              </button>
+            ))}
+          </div>
+
+          <input
+            required
+            autoComplete="name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Nombre completo"
+            aria-label="Nombre completo"
+            className="h-11 rounded-xl border border-outline-variant/40 bg-pure-white px-3.5 text-sm outline-none focus:border-forest-green"
+          />
+          {role === 'producer' && (
+            <input
+              required
+              value={farmName}
+              onChange={(event) => setFarmName(event.target.value)}
+              placeholder="Nombre de la finca o parcela"
+              aria-label="Nombre de la finca o parcela"
+              className="h-11 rounded-xl border border-outline-variant/40 bg-pure-white px-3.5 text-sm outline-none focus:border-forest-green"
+            />
+          )}
+          <input
+            required
+            type="tel"
+            autoComplete="tel"
+            value={phone}
+            onChange={(event) => setPhone(event.target.value)}
+            placeholder="Teléfono / WhatsApp"
+            aria-label="Teléfono o WhatsApp"
+            className="h-11 rounded-xl border border-outline-variant/40 bg-pure-white px-3.5 text-sm outline-none focus:border-forest-green"
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <select
+              required
+              value={province}
+              onChange={(event) => {
+                setProvince(event.target.value);
+                setMunicipality('');
+              }}
+              aria-label="Provincia"
+              className="h-11 rounded-xl border border-outline-variant/40 bg-pure-white px-3 text-sm outline-none focus:border-forest-green"
+            >
+              <option value="">Selecciona provincia</option>
+              {DR_PROVINCES.map((item) => (
+                <option key={item.name} value={item.name}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+            <select
+              required
+              value={municipality}
+              onChange={(event) => setMunicipality(event.target.value)}
+              disabled={!province}
+              aria-label="Municipio"
+              className="h-11 rounded-xl border border-outline-variant/40 bg-pure-white px-3 text-sm outline-none focus:border-forest-green disabled:opacity-50"
+            >
+              <option value="">Selecciona municipio</option>
+              {municipalities.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="flex-1 h-11 rounded-xl bg-forest-green text-pure-white text-sm font-bold hover:bg-primary disabled:opacity-60 cursor-pointer"
+            >
+              {isSubmitting ? 'Guardando perfil…' : 'Crear perfil con Google'}
+            </button>
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => void handleCancelProfile()}
+              className="h-11 rounded-xl px-3 text-sm font-semibold text-on-surface-variant hover:bg-pure-white disabled:opacity-60 cursor-pointer"
+            >
+              Cancelar
+            </button>
+          </div>
+        </form>
+      )}
+      {googleError && (
+        <p role="alert" className="rounded-xl bg-error-container px-3.5 py-2.5 text-xs text-error">
+          {googleError}
+        </p>
+      )}
+    </div>
+  );
+};
+
 interface LoginViewProps {
   onAuthenticate: (session: UserSession) => void;
   onGoToRegister: () => void;
@@ -67,178 +404,247 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onAuthenticate,
   onGoToRegister,
 }) => {
-  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [loginIdentifier, setLoginIdentifier] = useState(
+    () => localStorage.getItem(REMEMBERED_LOGIN_KEY) || ''
+  );
+  const [rememberAccount, setRememberAccount] = useState(
+    () => Boolean(localStorage.getItem(REMEMBERED_LOGIN_KEY))
+  );
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPwd, setShowLoginPwd] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = loginIdentifier.trim();
-    const matched = loadSavedAccount(trimmed);
-    if (matched) {
+  const authenticate = async (identifier: string, password: string) => {
+    setAuthError('');
+    setIsSubmitting(true);
+    try {
+      if (import.meta.env.DEV) await ensureLocalTestAccounts();
+      const matched = await loadSavedAccount(identifier, password);
+      if (!matched) {
+        setAuthError('No encontramos una cuenta con esos datos en este dispositivo.');
+        return;
+      }
+      if (rememberAccount) {
+        localStorage.setItem(REMEMBERED_LOGIN_KEY, identifier.trim());
+      } else {
+        localStorage.removeItem(REMEMBERED_LOGIN_KEY);
+      }
       onAuthenticate({ ...matched, isAuthenticated: true });
-      return;
+    } catch (error) {
+      setAuthError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo validar la cuenta. Inténtalo de nuevo.'
+      );
+    } finally {
+      setIsSubmitting(false);
     }
-
-    const isProducerEmail =
-      trimmed.toLowerCase().includes('finca') ||
-      trimmed.toLowerCase().includes('ramon') ||
-      trimmed.toLowerCase().includes('productor');
-
-    const nextSession: UserSession = isProducerEmail
-      ? {
-          isAuthenticated: true,
-          role: 'producer',
-          name: 'Don Ramón Pérez',
-          email: trimmed || 'ramon@fincamoca.do',
-          phone: '809-555-2410',
-          location: 'Moca, Espaillat',
-          farmName: 'Finca Moca',
-          hasFreight: true,
-          freightNote: 'Camión refrigerado hacia todo el Cibao y Santo Domingo',
-        }
-      : {
-          isAuthenticated: true,
-          role: 'buyer',
-          name: 'María Rodríguez',
-          email: trimmed || 'maria@manoamano.do',
-          phone: '829-555-1234',
-          location: 'Santo Domingo de Guzmán, Distrito Nacional',
-        };
-
-    onAuthenticate(nextSession);
   };
 
-  const handleGoogleContinue = () => {
-    onAuthenticate({
-      isAuthenticated: true,
-      role: 'buyer',
-      name: 'María Rodríguez',
-      email: 'juanrosariobencosme@gmail.com',
-      phone: '809-555-2026',
-      location: 'Santo Domingo de Guzmán, Distrito Nacional',
-    });
+  const handleLoginSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void authenticate(loginIdentifier, loginPassword);
+  };
+
+  const handleTestAccountLogin = (account: LocalTestAccount) => {
+    setLoginIdentifier(account.email);
+    setLoginPassword(account.password);
+    void authenticate(account.email, account.password);
   };
 
   return (
-    <div className="w-full max-w-md mx-auto flex-1 flex flex-col justify-center py-4 sm:py-8">
-      <div className="bg-pure-white rounded-2xl p-5 sm:p-6 shadow-[0_4px_16px_rgba(27,67,50,0.06)] flex flex-col gap-4">
-        {/* Cabecera compacta con logo oficial */}
-        <div className="flex flex-col items-center text-center">
-          <img
-            src="/logo-de-mano-en-mano.jpg"
-            alt="De Mano en Mano Marketplace"
-            className="w-48 max-w-[200px] h-auto max-h-24 object-contain mb-2.5 rounded-lg drop-shadow-xs"
-          />
-          <h1 className="text-xl font-headline font-bold text-on-surface tracking-tight">
-            ¡Hola de nuevo!
-          </h1>
-          <p className="text-xs sm:text-sm text-on-surface-variant mt-0.5">
-            Ingresa con tu correo o teléfono para continuar
+    <div className="relative w-full flex-1 flex items-center justify-center py-5 sm:py-8">
+      <div className="w-full max-w-5xl overflow-hidden rounded-[2rem] border border-outline-variant/30 bg-pure-white shadow-[0_24px_70px_rgba(27,67,50,0.14)] grid lg:grid-cols-[1.02fr_0.98fr]">
+        <section className="relative hidden min-h-[690px] flex-col justify-between overflow-hidden bg-gradient-to-br from-[#163c2b] via-[#20553a] to-[#39794e] p-10 text-pure-white lg:flex xl:p-12">
+          <div className="absolute -right-24 -top-20 h-80 w-80 rounded-full border border-white/10" />
+          <div className="absolute -right-8 -top-4 h-48 w-48 rounded-full border border-white/10" />
+          <div className="absolute -bottom-36 -left-20 h-96 w-96 rounded-full bg-white/5" />
+          <div className="relative z-10">
+            <img
+              src="/logo-de-mano-en-mano.jpg"
+              alt="De Mano en Mano"
+              className="h-24 w-24 rounded-full object-cover ring-4 ring-white/70 shadow-lg"
+            />
+          </div>
+          <div className="relative z-10 max-w-md">
+            <span className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold tracking-wide text-white/90">
+              <Sprout className="h-4 w-4" />
+              CAMPO Y COMUNIDAD
+            </span>
+            <h2 className="mt-6 font-headline text-4xl font-extrabold leading-tight xl:text-5xl">
+              Lo local llega más lejos cuando nos conectamos.
+            </h2>
+            <p className="mt-5 max-w-sm text-sm leading-6 text-white/75">
+              Un espacio para que productores y compradores se encuentren, publiquen y gestionen sus pedidos.
+            </p>
+            <div className="mt-8 flex flex-wrap gap-2">
+              <span className="rounded-full bg-white/10 px-3.5 py-2 text-xs font-medium">
+                Productores locales
+              </span>
+              <span className="rounded-full bg-white/10 px-3.5 py-2 text-xs font-medium">
+                Compras directas
+              </span>
+              <span className="rounded-full bg-white/10 px-3.5 py-2 text-xs font-medium">
+                República Dominicana
+              </span>
+            </div>
+          </div>
+          <p className="relative z-10 text-xs text-white/55">
+            De Mano en Mano · Mercado local dominicano
           </p>
-        </div>
+        </section>
 
-        {/* Formulario de Inicio de Sesión */}
-        <form onSubmit={handleLoginSubmit} className="flex flex-col gap-3.5">
-          <div className="flex flex-col gap-1">
-            <label className="text-xs font-headline font-semibold text-on-surface">
-              Correo electrónico o teléfono
-            </label>
-            <div className="relative flex items-center">
-              <Mail className="w-4 h-4 text-on-surface-variant absolute left-3.5 pointer-events-none" />
-              <input
-                type="text"
-                required
-                autoComplete="email"
-                value={loginIdentifier}
-                onChange={(e) => setLoginIdentifier(e.target.value)}
-                placeholder="ej. usuario@correo.do o 809-555-0123"
-                className="w-full h-11 bg-surface-container-low pl-10 pr-4 rounded-xl text-sm text-on-surface border border-outline-variant/30 focus:border-forest-green focus:bg-pure-white outline-none transition-colors"
-              />
-            </div>
+        <section className="flex flex-col justify-center p-5 sm:p-8 lg:p-10 xl:p-12">
+          <div className="mb-6 flex flex-col items-center text-center lg:items-start lg:text-left">
+            <img
+              src="/logo-de-mano-en-mano.jpg"
+              alt="De Mano en Mano"
+              className="mb-4 h-20 w-20 rounded-full object-cover ring-4 ring-light-green shadow-sm lg:hidden"
+            />
+            <span className="mb-2 inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.16em] text-leaf-green">
+              <Shield className="h-3.5 w-3.5" />
+              Tu comunidad, en un solo lugar
+            </span>
+            <p className="mt-1 text-sm leading-5 text-on-surface-variant">
+              Inicia sesión para continuar con tus pedidos y publicaciones.
+            </p>
           </div>
 
-          <div className="flex flex-col gap-1">
-            <label className="text-xs font-headline font-semibold text-on-surface">
-              Contraseña
-            </label>
-            <div className="relative flex items-center">
-              <Lock className="w-4 h-4 text-on-surface-variant absolute left-3.5 pointer-events-none" />
-              <input
-                type={showLoginPwd ? 'text' : 'password'}
-                required
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full h-11 bg-surface-container-low pl-10 pr-11 rounded-xl text-sm text-on-surface border border-outline-variant/30 focus:border-forest-green focus:bg-pure-white outline-none transition-colors"
-              />
-              <button
-                type="button"
-                onClick={() => setShowLoginPwd((v) => !v)}
-                className="absolute right-2.5 text-on-surface-variant hover:text-on-surface p-1.5 cursor-pointer"
-                aria-label="Mostrar u ocultar contraseña"
-              >
-                {showLoginPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
+          <form onSubmit={handleLoginSubmit} className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="login-identifier" className="text-xs font-semibold text-on-surface">
+                Correo electrónico o teléfono
+              </label>
+              <div className="relative flex items-center">
+                <Mail className="absolute left-3.5 h-4 w-4 text-on-surface-variant" />
+                <input
+                  id="login-identifier"
+                  name="username"
+                  type="text"
+                  required
+                  autoComplete="username"
+                  value={loginIdentifier}
+                  onChange={(event) => setLoginIdentifier(event.target.value)}
+                  placeholder="Correo o teléfono registrado"
+                  className="h-12 w-full rounded-xl border border-outline-variant/40 bg-surface-container-low pl-10 pr-4 text-sm text-on-surface outline-none transition focus:border-forest-green focus:bg-pure-white focus:ring-4 focus:ring-forest-green/10"
+                />
+              </div>
             </div>
-          </div>
 
-          <button
-            type="submit"
-            className="w-full h-11 bg-forest-green text-pure-white rounded-xl font-headline font-bold text-sm hover:bg-primary transition-colors flex items-center justify-center gap-2 shadow-sm cursor-pointer mt-0.5"
-          >
-            <span>Entrar a mi cuenta</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        </form>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="login-password" className="text-xs font-semibold text-on-surface">
+                Contraseña
+              </label>
+              <div className="relative flex items-center">
+                <Lock className="absolute left-3.5 h-4 w-4 text-on-surface-variant" />
+                <input
+                  id="login-password"
+                  name="password"
+                  type={showLoginPwd ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={loginPassword}
+                  onChange={(event) => setLoginPassword(event.target.value)}
+                  placeholder="Escribe tu contraseña"
+                  className="h-12 w-full rounded-xl border border-outline-variant/40 bg-surface-container-low pl-10 pr-12 text-sm text-on-surface outline-none transition focus:border-forest-green focus:bg-pure-white focus:ring-4 focus:ring-forest-green/10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLoginPwd((visible) => !visible)}
+                  className="absolute right-2.5 rounded-lg p-2 text-on-surface-variant transition hover:bg-surface-container hover:text-on-surface cursor-pointer"
+                  aria-label={showLoginPwd ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                >
+                  {showLoginPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
 
-        {/* Separador */}
-        <div className="relative flex items-center">
-          <div className="flex-grow border-t border-outline-variant/30" />
-          <span className="flex-shrink mx-3 text-xs text-on-surface-variant">
+            <label className="flex items-start gap-2.5 text-xs text-on-surface-variant cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberAccount}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  setRememberAccount(checked);
+                  if (!checked) localStorage.removeItem(REMEMBERED_LOGIN_KEY);
+                }}
+                className="mt-0.5 h-4 w-4 accent-forest-green"
+              />
+              <span>
+                <span className="block font-semibold text-on-surface">
+                  Recordar contraseña
+                </span>
+              </span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="mt-1 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-forest-green text-sm font-bold text-pure-white shadow-[0_8px_18px_rgba(27,67,50,0.2)] transition hover:-translate-y-0.5 hover:bg-primary disabled:translate-y-0 disabled:opacity-60 cursor-pointer"
+            >
+              {isSubmitting ? 'Validando…' : 'Iniciar sesión'}
+              {!isSubmitting && <ArrowRight className="h-4 w-4" />}
+            </button>
+          </form>
+
+          {authError && (
+            <p role="alert" className="mt-3 rounded-xl bg-error-container px-3.5 py-2.5 text-sm text-error">
+              {authError}
+            </p>
+          )}
+
+          <div className="my-5 flex items-center gap-3 text-[11px] font-medium uppercase tracking-wide text-outline">
+            <span className="h-px flex-1 bg-outline-variant/50" />
             o continúa con
-          </span>
-          <div className="flex-grow border-t border-outline-variant/30" />
-        </div>
+            <span className="h-px flex-1 bg-outline-variant/50" />
+          </div>
+          <GoogleAuthPanel onAuthenticate={onAuthenticate} />
 
-        <button
-          type="button"
-          onClick={handleGoogleContinue}
-          className="w-full h-11 bg-surface-container hover:bg-surface-container-high text-on-surface rounded-xl font-headline font-semibold text-sm transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
-        >
-          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-              fill="#4285F4"
-            />
-            <path
-              d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-              fill="#34A853"
-            />
-            <path
-              d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-              fill="#FBBC05"
-            />
-            <path
-              d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-              fill="#EA4335"
-            />
-          </svg>
-          <span>Continuar con Google</span>
-        </button>
+          {import.meta.env.DEV && (
+            <section className="mt-5 rounded-2xl border border-dashed border-leaf-green/50 bg-light-green/25 p-4">
+              <div className="mb-3 flex items-start gap-2">
+                <CircleHelp className="mt-0.5 h-4 w-4 shrink-0 text-forest-green" />
+                <div>
+                  <h2 className="text-xs font-bold text-forest-green">Accesos temporales de desarrollo</h2>
+                  <p className="mt-0.5 text-[11px] leading-4 text-on-surface-variant">
+                    Solo existen en este navegador y no se incluyen en la versión publicada.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {LOCAL_TEST_ACCOUNTS.map((account) => (
+                  <button
+                    key={account.email}
+                    type="button"
+                    onClick={() => handleTestAccountLogin(account)}
+                    disabled={isSubmitting}
+                    className="rounded-xl border border-white bg-pure-white px-3 py-2.5 text-left transition hover:border-leaf-green disabled:opacity-60 cursor-pointer"
+                  >
+                    <span className="block text-xs font-bold text-on-surface">
+                      {account.session.role === 'producer' ? 'Productor' : 'Comprador'}
+                    </span>
+                    <span className="mt-1 block break-all text-[10px] leading-4 text-on-surface-variant">
+                      {account.email}<br />{account.password}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
 
-        {/* Acceso directo a Registro */}
-        <div className="pt-3 border-t border-surface-container flex items-center justify-between gap-2 text-xs">
-          <span className="text-on-surface-variant">¿No tienes cuenta?</span>
-          <button
-            type="button"
-            onClick={onGoToRegister}
-            className="px-3.5 py-2 rounded-xl bg-light-green text-forest-green hover:bg-secondary-container font-headline font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>Regístrate aquí</span>
-          </button>
-        </div>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2 border-t border-outline-variant/30 pt-4 text-sm lg:justify-start">
+            <span className="text-on-surface-variant">¿Todavía no tienes cuenta?</span>
+            <button
+              type="button"
+              onClick={onGoToRegister}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 font-bold text-forest-green transition hover:bg-light-green cursor-pointer"
+            >
+              <UserPlus className="h-4 w-4" />
+              Crear cuenta
+            </button>
+          </div>
+        </section>
       </div>
     </div>
   );
@@ -257,22 +663,22 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const [role, setRole] = useState<UserRole>('producer');
   const [name, setName] = useState('');
   const [farmName, setFarmName] = useState('');
-  const [province, setProvince] = useState('Espaillat');
-  const [municipality, setMunicipality] = useState('Moca');
+  const [province, setProvince] = useState('');
+  const [municipality, setMunicipality] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [hasFreight, setHasFreight] = useState(true);
+  const [hasFreight, setHasFreight] = useState(false);
   const [freightNote, setFreightNote] = useState('');
   const [password, setPassword] = useState('');
   const [showPwd, setShowPwd] = useState(false);
-  const [acceptedTerms, setAcceptedTerms] = useState(true);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [authError, setAuthError] = useState('');
 
   const municipalities = getMunicipalitiesByProvince(province);
 
   const handleProvinceChange = (newProv: string) => {
     setProvince(newProv);
-    const list = getMunicipalitiesByProvince(newProv);
-    setMunicipality(list[0] || '');
+    setMunicipality('');
   };
 
   const getStrength = (val: string) => {
@@ -290,64 +696,48 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
   const strength = getStrength(password);
 
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!acceptedTerms) return;
-    const formattedLocation = municipality ? `${municipality}, ${province}` : province;
+    setAuthError('');
+    if (password.length < 8) {
+      setAuthError('La contraseña debe tener al menos 8 caracteres.');
+      return;
+    }
+    if (!acceptedTerms || !province || !municipality) {
+      setAuthError('Completa los campos obligatorios y acepta los términos.');
+      return;
+    }
+    const formattedLocation = `${municipality}, ${province}`;
     const newSession: UserSession =
       role === 'producer'
         ? {
             isAuthenticated: true,
             role: 'producer',
-            name: name.trim() || 'Don Pedro Ramírez',
-            email: email.trim() || 'usuario@manoamano.do',
-            phone: phone.trim() || '809-555-0140',
+            name: name.trim(),
+            email: email.trim().toLowerCase(),
+            phone: phone.trim(),
             location: formattedLocation,
-            farmName: farmName.trim() || 'Finca La Esperanza',
+            farmName: farmName.trim(),
             hasFreight,
-            freightNote: hasFreight
-              ? freightNote.trim() || `Flete disponible en ${province}`
-              : 'Solo retiro en finca o transporte coordinado aparte',
+            freightNote: hasFreight ? freightNote.trim() : undefined,
           }
         : {
             isAuthenticated: true,
             role: 'buyer',
-            name: name.trim() || 'Laura Gómez',
-            email: email.trim() || 'usuario@manoamano.do',
-            phone: phone.trim() || '809-555-0140',
+            name: name.trim(),
+            email: email.trim().toLowerCase(),
+            phone: phone.trim(),
             location: formattedLocation,
           };
-    saveAccount(newSession);
-    onAuthenticate(newSession);
-  };
-
-  const handleGoogleRegister = () => {
-    const formattedLocation = municipality ? `${municipality}, ${province}` : province;
-    const newSession: UserSession =
-      role === 'producer'
-        ? {
-            isAuthenticated: true,
-            role: 'producer',
-            name: 'Don Ramón Pérez',
-            email: 'juanrosariobencosme@gmail.com',
-            phone: '809-555-2026',
-            location: formattedLocation,
-            farmName: farmName.trim() || 'Finca Moca',
-            hasFreight,
-            freightNote: hasFreight
-              ? freightNote.trim() || `Flete disponible en ${province}`
-              : 'Solo retiro en finca',
-          }
-        : {
-            isAuthenticated: true,
-            role: 'buyer',
-            name: 'María Rodríguez',
-            email: 'juanrosariobencosme@gmail.com',
-            phone: '809-555-2026',
-            location: formattedLocation,
-          };
-    saveAccount(newSession);
-    onAuthenticate(newSession);
+    try {
+      if (!(await saveAccount(newSession, password))) {
+        setAuthError('Ya existe una cuenta con ese correo o teléfono en este dispositivo.');
+        return;
+      }
+      onAuthenticate(newSession);
+    } catch {
+      setAuthError('No se pudo guardar la cuenta en este dispositivo.');
+    }
   };
 
   return (
@@ -357,7 +747,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         <img
           src="/logo-de-mano-en-mano.jpg"
           alt="De Mano en Mano Marketplace"
-          className="w-52 max-w-[220px] h-auto max-h-24 object-contain mb-2 rounded-lg drop-shadow-xs"
+          className="mb-2 h-20 w-20 rounded-full object-cover ring-4 ring-light-green shadow-sm"
         />
         <h1 className="text-xl sm:text-2xl font-headline font-extrabold text-on-surface tracking-tight">
           Únete a Mano a Mano
@@ -443,6 +833,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
       {/* Registration Form */}
       <form onSubmit={handleRegisterSubmit} className="flex flex-col gap-3.5">
+        {authError && (
+          <p role="alert" className="text-sm text-error">
+            {authError}
+          </p>
+        )}
         <div className="flex flex-col gap-1">
           <label className="text-xs font-headline font-semibold text-on-surface">
             Nombre completo
@@ -454,11 +849,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={
-                role === 'producer'
-                  ? 'ej. Don Pedro Ramírez'
-                  : 'ej. Laura Gómez'
-              }
+              placeholder="Escribe tu nombre completo"
               className="w-full h-11 bg-surface-container-low pl-10 pr-4 rounded-xl text-sm text-on-surface border border-outline-variant/30 focus:border-forest-green focus:bg-pure-white outline-none"
             />
           </div>
@@ -476,7 +867,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 required
                 value={farmName}
                 onChange={(e) => setFarmName(e.target.value)}
-                placeholder="ej. Finca La Esperanza"
+                placeholder="Escribe el nombre de tu finca"
                 className="w-full h-11 bg-surface-container-low pl-10 pr-4 rounded-xl text-sm text-on-surface border border-outline-variant/30 focus:border-forest-green focus:bg-pure-white outline-none"
               />
             </div>
@@ -494,8 +885,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               <select
                 value={province}
                 onChange={(e) => handleProvinceChange(e.target.value)}
+                required
                 className="w-full h-11 bg-surface-container-low pl-10 pr-3 rounded-xl text-sm text-on-surface border border-outline-variant/30 focus:border-forest-green outline-none"
               >
+                <option value="">Selecciona una provincia</option>
                 {DR_PROVINCES.map((p) => (
                   <option key={p.name} value={p.name}>
                     {p.name}
@@ -514,8 +907,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               <select
                 value={municipality}
                 onChange={(e) => setMunicipality(e.target.value)}
+                required
+                disabled={!province}
                 className="w-full h-11 bg-surface-container-low pl-10 pr-3 rounded-xl text-sm text-on-surface border border-outline-variant/30 focus:border-forest-green outline-none"
               >
+                <option value="">Selecciona un municipio</option>
                 {municipalities.map((m) => (
                   <option key={m} value={m}>
                     {m}
@@ -617,6 +1013,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             <input
               type={showPwd ? 'text' : 'password'}
               required
+              minLength={8}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
@@ -656,11 +1053,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             className="mt-0.5 rounded text-forest-green accent-forest-green w-4 h-4"
           />
           <span className="text-xs text-on-surface-variant leading-4">
-            Acepto los Términos del Servicio y el compromiso de{' '}
-            <strong className="text-forest-green">
-              Comercio Justo Dominicano
-            </strong>{' '}
-            de Mano a Mano.
+            Confirmo que los datos suministrados son correctos y autorizo su uso para gestionar mi cuenta.
           </span>
         </label>
 
@@ -682,40 +1075,20 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         </button>
       </form>
 
-      {/* Separador */}
-      <div className="relative flex py-1 items-center">
-        <div className="flex-grow border-t border-outline-variant/30" />
-        <span className="flex-shrink mx-3 text-xs text-on-surface-variant">
-          o regístrate con
-        </span>
-        <div className="flex-grow border-t border-outline-variant/30" />
+      <div className="my-1 flex items-center gap-3 text-[11px] font-medium uppercase tracking-wide text-outline">
+        <span className="h-px flex-1 bg-outline-variant/50" />
+        o regístrate con
+        <span className="h-px flex-1 bg-outline-variant/50" />
       </div>
+      <GoogleAuthPanel
+        key={role}
+        defaultRole={role}
+        onAuthenticate={onAuthenticate}
+      />
 
-      <button
-        type="button"
-        onClick={handleGoogleRegister}
-        className="w-full h-11 bg-pure-white hover:bg-surface-container border border-outline-variant/40 text-on-surface rounded-xl font-headline font-semibold text-sm transition-colors flex items-center justify-center gap-2.5 shadow-xs cursor-pointer"
-      >
-        <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-            fill="#4285F4"
-          />
-          <path
-            d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-            fill="#34A853"
-          />
-          <path
-            d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-            fill="#FBBC05"
-          />
-          <path
-            d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-            fill="#EA4335"
-          />
-        </svg>
-        <span>Registrarse con Google</span>
-      </button>
+      <p className="text-center text-xs text-on-surface-variant">
+        Las cuentas con contraseña se guardan en este navegador. Google usa Firebase.
+      </p>
 
       {/* Enlace de retorno al Login */}
       <div className="flex justify-center items-center gap-1.5 text-sm">
@@ -736,10 +1109,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         </div>
         <div>
           <p className="text-sm font-headline font-bold text-forest-green">
-            Garantía Mano a Mano
+            Publicaciones reales
           </p>
           <p className="text-xs text-on-surface-variant mt-0.5 leading-4">
-            Comercio 100% transparente sin intermediarios innecesarios. Pagos seguros y productos frescos directo del campo dominicano.
+            El catálogo mostrará los productos que publiquen los productores registrados.
           </p>
         </div>
       </div>

@@ -4,7 +4,6 @@ import {
   Camera,
   ChevronDown,
   FileEdit,
-  ImagePlus,
   Leaf,
   LocateFixed,
   MapPin,
@@ -14,12 +13,6 @@ import {
   X,
 } from 'lucide-react';
 import { DR_PROVINCES, getMunicipalitiesByProvince } from '../data/dominicanLocations';
-import {
-  AVOCADOS_IMAGE_URL,
-  COFFEE_CHEESE_IMAGE_URL,
-  PLANTAINS_IMAGE_URL,
-  TOMATOES_IMAGE_URL,
-} from '../data/seedData';
 import { IllustrationKind, Product, ProductCategory, UserSession } from '../types';
 
 interface ProducerPublishViewProps {
@@ -29,20 +22,6 @@ interface ProducerPublishViewProps {
   onSaveDraft: (message: string) => void;
 }
 
-const PHOTO_PRESETS: {
-  label: string;
-  url: string;
-  illustration: IllustrationKind;
-}[] = [
-  { label: 'Camarones', url: 'https://images.unsplash.com/photo-1565680018434-b513d5e5fd47?auto=format&fit=crop&w=800&q=80', illustration: 'shrimp' },
-  { label: 'Pescado / Chillo', url: 'https://images.unsplash.com/photo-1534482421-64566f976cfa?auto=format&fit=crop&w=800&q=80', illustration: 'fish' },
-  { label: 'Langosta / Pulpo', url: 'https://images.unsplash.com/photo-1544551763-46a013bb70d5?auto=format&fit=crop&w=800&q=80', illustration: 'lobster' },
-  { label: 'Plátanos verdes', url: PLANTAINS_IMAGE_URL, illustration: 'plantains' },
-  { label: 'Aguacates Jalao', url: AVOCADOS_IMAGE_URL, illustration: 'avocados' },
-  { label: 'Tomates Bugalú', url: TOMATOES_IMAGE_URL, illustration: 'tomatoes' },
-  { label: 'Café / Lácteos', url: COFFEE_CHEESE_IMAGE_URL, illustration: 'coffee' },
-];
-
 export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
   session,
   onCancel,
@@ -51,24 +30,23 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [name, setName] = useState('');
-  const [category, setCategory] = useState<ProductCategory>('Tubérculos');
+  const [category, setCategory] = useState<ProductCategory | ''>('');
   const [price, setPrice] = useState('');
-  const [unit, setUnit] = useState('libra');
+  const [unit, setUnit] = useState('');
   const [stock, setStock] = useState('');
-  const [province, setProvince] = useState('Espaillat');
-  const [municipality, setMunicipality] = useState('Moca');
+  const [province, setProvince] = useState('');
+  const [municipality, setMunicipality] = useState('');
   const [description, setDescription] = useState('');
   const municipalities = getMunicipalitiesByProvince(province);
 
   const handleProvinceChange = (newProv: string) => {
     setProvince(newProv);
-    const list = getMunicipalitiesByProvince(newProv);
-    setMunicipality(list[0] || '');
+    setMunicipality('');
   };
   const [availability, setAvailability] = useState<'inmediata' | 'programada'>('inmediata');
-  const [organic, setOrganic] = useState(true);
-  const [selectedImage, setSelectedImage] = useState<string>(PLANTAINS_IMAGE_URL);
-  const [illustration, setIllustration] = useState<IllustrationKind>('plantains');
+  const [organic, setOrganic] = useState(false);
+  const [selectedImage, setSelectedImage] = useState('');
+  const [illustration, setIllustration] = useState<IllustrationKind>('farm');
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -84,31 +62,34 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const parsedPrice = Math.max(1, Number(price) || 25);
-    const parsedStock = Math.max(1, Number(stock) || 50);
+    const parsedPrice = Number(price);
+    const parsedStock = Number(stock);
+    if (!category || !Number.isFinite(parsedPrice) || parsedPrice <= 0 ||
+      !Number.isFinite(parsedStock) || parsedStock <= 0 || !province || !municipality || !unit) {
+      return;
+    }
 
     const newProduct: Product = {
-      id: `custom-${Date.now()}`,
+      id: `product-${crypto.randomUUID()}`,
       name: name.trim(),
-      varietyNote: organic ? 'Cultivo orgánico · Cosecha directa' : 'Cosecha directa del campo',
+      varietyNote: category === 'Mariscos'
+        ? 'Captura de mar, río o acuicultura'
+        : 'Venta directa del productor',
       category,
       price: parsedPrice,
       unit,
       stock: parsedStock,
-      maxStock: Math.max(parsedStock, 100),
-      producerId: 'prod-ramon',
-      producerName: session.name || 'Don Ramón',
-      farmName: session.farmName || 'Finca Moca',
-      location: municipality ? `${municipality}, ${province}` : province,
+      maxStock: parsedStock,
+      producerId: `producer:${session.email.trim().toLowerCase()}`,
+      producerName: session.name,
+      farmName: session.farmName || session.name,
+      location: `${municipality}, ${province}`,
       province,
-      rating: 5.0,
-      reviewCount: 1,
+      rating: 0,
+      reviewCount: 0,
       organic,
-      featured: true,
-      tagLabel: organic ? 'Orgánico' : 'Nuevo',
-      description:
-        description.trim() ||
-        'Cosecha fresca recién recolectada directamente de nuestra finca familiar.',
+      featured: false,
+      description: description.trim(),
       imageUrl: selectedImage || undefined,
       illustration,
       availability,
@@ -166,16 +147,24 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
             <Tag className="w-4 h-4 text-outline absolute left-3.5" />
             <select
               value={category}
-              onChange={(e) => setCategory(e.target.value as ProductCategory)}
+              onChange={(e) => {
+                const nextCategory = e.target.value as ProductCategory | '';
+                setCategory(nextCategory);
+                setOrganic(false);
+                setIllustration(nextCategory === 'Mariscos' ? 'seafood' : 'farm');
+              }}
+              required
               className="w-full h-12 pl-10 pr-10 bg-surface-container-low rounded-xl text-sm text-on-surface appearance-none focus:outline-none focus:ring-2 focus:ring-primary/40"
             >
-              <option value="Mariscos">Pescados, camarones, langostas, cangrejos, calamares y moluscos</option>
+              <option value="">Selecciona una categoría</option>
+              <option value="Mariscos">Pescados y mariscos</option>
               <option value="Tubérculos">Tubérculos y Raíces</option>
               <option value="Frutas">Frutas</option>
               <option value="Vegetales">Vegetales</option>
               <option value="Granos">Granos y Cereales</option>
               <option value="Lácteos">Quesos y Lácteos</option>
               <option value="Huevos">Huevos de Campo</option>
+              <option value="Ganado">Ganado</option>
             </select>
             <ChevronDown className="w-4 h-4 text-outline absolute right-3.5 pointer-events-none" />
           </div>
@@ -209,8 +198,10 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
               <select
                 value={unit}
                 onChange={(e) => setUnit(e.target.value)}
+                required
                 className="w-full h-12 px-4 pr-10 bg-surface-container-low rounded-xl text-sm text-on-surface appearance-none focus:outline-none focus:ring-2 focus:ring-primary/40"
               >
+                <option value="">Selecciona una unidad</option>
                 <option value="libra">por libra</option>
                 <option value="quintal">por quintal</option>
                 <option value="tonelada">por tonelada</option>
@@ -255,8 +246,10 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
               <select
                 value={province}
                 onChange={(e) => handleProvinceChange(e.target.value)}
+                required
                 className="w-full h-12 pl-10 pr-10 bg-surface-container-low rounded-xl text-sm text-on-surface appearance-none focus:outline-none focus:ring-2 focus:ring-primary/40"
               >
+                <option value="">Selecciona una provincia</option>
                 {DR_PROVINCES.map((p) => (
                   <option key={p.name} value={p.name}>
                     {p.name}
@@ -276,8 +269,10 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
               <select
                 value={municipality}
                 onChange={(e) => setMunicipality(e.target.value)}
+                required
                 className="w-full h-12 pl-10 pr-10 bg-surface-container-low rounded-xl text-sm text-on-surface appearance-none focus:outline-none focus:ring-2 focus:ring-primary/40"
               >
+                <option value="">Selecciona un municipio</option>
                 {municipalities.map((m) => (
                   <option key={m} value={m}>
                     {m}
@@ -297,9 +292,12 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
             <FileEdit className="w-4 h-4 text-outline absolute left-3.5 top-3.5" />
             <textarea
               rows={3}
+              required
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Cuéntanos sobre el cultivo, nivel de madurez, calidad y si usas abono orgánico..."
+              placeholder={category === 'Mariscos'
+                ? 'Indica la especie, si proviene del mar o río, su estado y cómo se entrega. No publiques filetes ni carne procesada en esta categoría.'
+                : 'Describe el producto, su calidad, origen y forma de entrega.'}
               className="w-full pl-10 pr-4 py-3 bg-surface-container-low rounded-xl text-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary/40 resize-none"
             />
           </div>
@@ -352,21 +350,6 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
               <span className="text-xs font-medium">Subir foto</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                const idx = PHOTO_PRESETS.findIndex((p) => p.url === selectedImage);
-                const next = PHOTO_PRESETS[(idx + 1) % PHOTO_PRESETS.length];
-                setSelectedImage(next.url);
-                setIllustration(next.illustration);
-              }}
-              className="aspect-square rounded-xl bg-surface-container-low border-2 border-dashed border-outline-variant flex flex-col items-center justify-center gap-1.5 text-on-surface-variant hover:bg-surface-container transition-colors cursor-pointer"
-            >
-              <ImagePlus className="w-6 h-6 text-primary" />
-              <span className="text-xs font-medium text-center px-1">
-                Usar muestra
-              </span>
-            </button>
           </div>
         </div>
 

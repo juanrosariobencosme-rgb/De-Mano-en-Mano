@@ -1,5 +1,13 @@
 import React, { useState } from 'react';
-import { AlertCircle, CheckCircle2, MessageSquareWarning, Plus, ShieldAlert } from 'lucide-react';
+import {
+  AlertCircle,
+  BellRing,
+  CheckCircle2,
+  Mail,
+  MessageSquareWarning,
+  Plus,
+  ShieldAlert,
+} from 'lucide-react';
 import { Order, UserSession } from '../types';
 
 export interface ClaimItem {
@@ -29,6 +37,10 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
   const [selectedOrderId, setSelectedOrderId] = useState(orders[0]?.id || '');
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
+
+  if (session.role === 'producer') {
+    return <DeliveryNoticeComposer session={session} orders={orders} />;
+  }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,7 +161,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
               No tienes reclamaciones abiertas
             </h2>
             <p className="text-sm text-on-surface-variant max-w-sm">
-              Todas tus transacciones y entregas directas se realizan de forma transparente y segura.
+              Las reclamaciones relacionadas con tus pedidos aparecerán aquí.
             </p>
           </div>
         ) : (
@@ -203,6 +215,231 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
           ))
         )}
       </div>
+    </div>
+  );
+};
+
+const DeliveryNoticeComposer: React.FC<{
+  session: UserSession;
+  orders: Order[];
+}> = ({ session, orders }) => {
+  const activeOrders = orders.filter(
+    (order) => order.status !== 'cancelado' && order.status !== 'completado'
+  );
+  const [selectedOrderId, setSelectedOrderId] = useState(
+    activeOrders[0]?.id || ''
+  );
+  const [channel, setChannel] = useState<'whatsapp' | 'email'>('whatsapp');
+  const [newDeliveryTime, setNewDeliveryTime] = useState('');
+  const [subject, setSubject] = useState('');
+  const [description, setDescription] = useState('');
+  const [preparedLink, setPreparedLink] = useState<{
+    href: string;
+    channel: 'whatsapp' | 'email';
+  } | null>(null);
+
+  const order = activeOrders.find((entry) => entry.id === selectedOrderId);
+  const hasEmail = Boolean(order?.buyerEmail);
+
+  const handlePrepareNotice = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!order || !newDeliveryTime.trim() || !subject.trim() || !description.trim()) {
+      return;
+    }
+
+    const message = [
+      `Hola ${order.buyerName},`,
+      `Te contactamos sobre tu pedido #${order.id}.`,
+      `Horario anterior: ${order.estimatedDelivery}.`,
+      `Nuevo horario de entrega: ${newDeliveryTime.trim()}.`,
+      `Asunto: ${subject.trim()}.`,
+      `Detalle: ${description.trim()}`,
+      `Atentamente, ${session.name}${session.farmName ? ` · ${session.farmName}` : ''}.`,
+    ].join('\n\n');
+
+    if (channel === 'email') {
+      if (!order.buyerEmail) return;
+      const params = new URLSearchParams({ subject: subject.trim(), body: message });
+      setPreparedLink({
+        href: `mailto:${encodeURIComponent(order.buyerEmail)}?${params.toString()}`,
+        channel,
+      });
+      return;
+    }
+
+    const phone = order.buyerPhone.replace(/\D/g, '');
+    const whatsappNumber = phone.length === 10 ? `1${phone}` : phone;
+    setPreparedLink({
+      href: `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(message)}`,
+      channel,
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-5 max-w-3xl w-full mx-auto">
+      <div>
+        <h1 className="text-2xl font-headline font-bold text-on-surface">
+          Avisar cambio de horario
+        </h1>
+        <p className="text-xs md:text-sm text-on-surface-variant">
+          Prepara un aviso detallado asociado al pedido y envíalo por correo o WhatsApp.
+        </p>
+      </div>
+
+      {activeOrders.length === 0 ? (
+        <div className="bg-surface-container-low rounded-2xl p-8 text-center text-sm text-on-surface-variant">
+          No tienes pedidos activos para notificar.
+        </div>
+      ) : (
+        <form
+          onSubmit={handlePrepareNotice}
+          className="bg-pure-white rounded-2xl p-5 shadow-[0_4px_12px_rgba(27,67,50,0.06)] flex flex-col gap-4"
+        >
+          <label className="flex flex-col gap-1.5 text-xs font-semibold text-on-surface">
+            Pedido asociado
+            <select
+              value={selectedOrderId}
+              onChange={(event) => {
+                setSelectedOrderId(event.target.value);
+                setPreparedLink(null);
+              }}
+              className="h-11 px-3 rounded-xl bg-surface-container-low text-sm font-normal border border-outline-variant/30"
+            >
+              {activeOrders.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  #{entry.id} · {entry.buyerName} · {entry.estimatedDelivery}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {order && (
+            <div className="rounded-xl bg-surface-container-low p-3 text-xs text-on-surface-variant">
+              <p className="font-semibold text-on-surface">
+                Cliente: {order.buyerName} · {order.buyerPhone}
+              </p>
+              <p className="mt-1">
+                Correo: {order.buyerEmail || 'No registrado'} · Horario actual: {order.estimatedDelivery}
+              </p>
+            </div>
+          )}
+
+          <label className="flex flex-col gap-1.5 text-xs font-semibold text-on-surface">
+            Nuevo horario de entrega
+            <input
+              required
+              value={newDeliveryTime}
+              onChange={(event) => {
+                setNewDeliveryTime(event.target.value);
+                setPreparedLink(null);
+              }}
+              placeholder="Ej. Hoy a las 5:00 p. m."
+              className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm font-normal border border-outline-variant/30"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1.5 text-xs font-semibold text-on-surface">
+            Asunto
+            <input
+              required
+              value={subject}
+              onChange={(event) => {
+                setSubject(event.target.value);
+                setPreparedLink(null);
+              }}
+              placeholder="Ej. Cambio de horario de entrega"
+              className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm font-normal border border-outline-variant/30"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1.5 text-xs font-semibold text-on-surface">
+            Descripción detallada
+            <textarea
+              required
+              rows={4}
+              value={description}
+              onChange={(event) => {
+                setDescription(event.target.value);
+                setPreparedLink(null);
+              }}
+              placeholder="Explica por qué cambió el horario, qué debe esperar el cliente y cómo contactarte."
+              className="p-3.5 rounded-xl bg-surface-container-low text-sm font-normal border border-outline-variant/30 resize-y"
+            />
+          </label>
+
+          <fieldset className="flex flex-col gap-2">
+            <legend className="text-xs font-semibold text-on-surface mb-1">
+              Enviar por
+            </legend>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setChannel('whatsapp');
+                  setPreparedLink(null);
+                }}
+                className={`h-10 rounded-xl text-xs font-semibold ${
+                  channel === 'whatsapp'
+                    ? 'bg-forest-green text-pure-white'
+                    : 'bg-surface-container text-on-surface'
+                }`}
+              >
+                WhatsApp
+              </button>
+              <button
+                type="button"
+                disabled={!hasEmail}
+                onClick={() => {
+                  setChannel('email');
+                  setPreparedLink(null);
+                }}
+                className={`h-10 rounded-xl text-xs font-semibold disabled:opacity-40 ${
+                  channel === 'email'
+                    ? 'bg-forest-green text-pure-white'
+                    : 'bg-surface-container text-on-surface'
+                }`}
+              >
+                Correo
+              </button>
+            </div>
+            {!hasEmail && (
+              <p className="text-[11px] text-on-surface-variant">
+                Este pedido no tiene correo registrado; puedes avisar por WhatsApp.
+              </p>
+            )}
+          </fieldset>
+
+          <p className="text-[11px] text-on-surface-variant">
+            Se abrirá la aplicación con el mensaje preparado. Confirma el envío allí.
+          </p>
+
+          {preparedLink ? (
+            <a
+              href={preparedLink.href}
+              target={preparedLink.channel === 'whatsapp' ? '_blank' : undefined}
+              rel={preparedLink.channel === 'whatsapp' ? 'noopener noreferrer' : undefined}
+              className="h-11 rounded-xl bg-primary text-pure-white text-sm font-semibold flex items-center justify-center gap-2"
+            >
+              {preparedLink.channel === 'email' ? (
+                <Mail className="w-4 h-4" />
+              ) : (
+                <BellRing className="w-4 h-4" />
+              )}
+              {preparedLink.channel === 'email'
+                ? 'Abrir correo preparado'
+                : 'Abrir WhatsApp preparado'}
+            </a>
+          ) : (
+            <button
+              type="submit"
+              disabled={!order || (channel === 'email' && !hasEmail)}
+              className="h-11 rounded-xl bg-primary text-pure-white text-sm font-semibold disabled:opacity-40"
+            >
+              Preparar aviso
+            </button>
+          )}
+        </form>
+      )}
     </div>
   );
 };

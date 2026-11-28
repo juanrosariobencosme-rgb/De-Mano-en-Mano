@@ -9,17 +9,12 @@ import { InvoiceModal } from './components/InvoiceModal';
 import { ProducerProfileModal } from './components/ProducerProfileModal';
 import { ToastContainer } from './components/ToastContainer';
 import {
-  SEED_CHAT_THREADS,
-  SEED_ORDERS,
-  SEED_PRODUCERS,
-  SEED_PRODUCTS,
-} from './data/seedData';
-import {
   AppView,
   CartItem,
   ChatMessage,
   ChatThread,
   Order,
+  OrderItem,
   OrderStatus,
   OrderTracking,
   Producer,
@@ -50,8 +45,46 @@ import { ProducerOrdersView } from './views/ProducerOrdersView';
 import { ProducerPublishView } from './views/ProducerPublishView';
 import { ProductDetailView } from './views/ProductDetailView';
 import { ClaimsView, ClaimItem } from './views/ClaimsView';
+import { isProductAvailableForPurchase, MINIMUM_ORDERABLE_STOCK } from './utils/productAvailability';
 
 const STORAGE_KEY = 'mano_a_mano_state_v1';
+const DEMO_PRODUCT_ID = /^(marisco|fruta|vegetal|tuber|grano|lacteo|huevos)-/i;
+const DEMO_ORDER_ID = /^DEMO-MM-/i;
+
+function isDemoProductId(id: string): boolean {
+  return DEMO_PRODUCT_ID.test(id);
+}
+
+function buildProducerDirectory(products: Product[]): Producer[] {
+  const producers = new Map<string, Producer>();
+  for (const product of products) {
+    if (producers.has(product.producerId)) continue;
+    const initials = product.producerName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0])
+      .join('')
+      .toUpperCase();
+    producers.set(product.producerId, {
+      id: product.producerId,
+      name: product.producerName,
+      farmName: product.farmName,
+      location: product.location,
+      province: product.province,
+      distanceKm: 0,
+      rating: product.reviewCount > 0 ? product.rating : 0,
+      reviewCount: product.reviewCount,
+      verified: false,
+      bio: '',
+      specialty: '',
+      phone: '',
+      hasFreight: undefined,
+      initials,
+    });
+  }
+  return [...producers.values()];
+}
 
 interface PersistedState {
   products: Product[];
@@ -85,6 +118,7 @@ function sanitizeSession(rawSession: UserSession): UserSession {
       email: rawSession.email,
       phone: rawSession.phone,
       location: rawSession.location,
+      firebaseUid: rawSession.firebaseUid,
     };
   }
   return {
@@ -106,8 +140,6 @@ function loadInitialState(): PersistedState {
         Array.isArray(parsed.favorites) &&
         parsed.session
       ) {
-        const existingIds = new Set(parsed.products.map((p) => p.id));
-        const seedCategories = new Map(SEED_PRODUCTS.map((product) => [product.id, product.category]));
         const seafoodSubcategories = new Set([
           'Pescados',
           'Camarones',
@@ -116,28 +148,26 @@ function loadInitialState(): PersistedState {
           'Calamares',
           'Moluscos',
         ]);
-        const mergedProducts = [
-          ...parsed.products.map((product) => ({
+        const products = parsed.products
+          .filter((product) => !isDemoProductId(product.id))
+          .map((product) => ({
             ...product,
-            category:
-              seedCategories.get(product.id) ||
-              (seafoodSubcategories.has(product.category)
-                ? 'Mariscos'
-                : product.category),
-          })),
-          ...SEED_PRODUCTS.filter((p) => !existingIds.has(p.id)),
-        ];
-        const existingOrderIds = new Set(parsed.orders.map((order) => order.id));
-        const mergedOrders = [
-          ...parsed.orders,
-          ...SEED_ORDERS.filter((order) => !existingOrderIds.has(order.id)),
-        ];
+            category: seafoodSubcategories.has(product.category)
+              ? 'Mariscos'
+              : product.category,
+          }));
+        const productIds = new Set(products.map((product) => product.id));
+        const orders = parsed.orders.filter(
+          (order) =>
+            !DEMO_ORDER_ID.test(order.id) &&
+            order.items.every((item) => !isDemoProductId(item.productId))
+        );
 
         return {
-          products: mergedProducts.length > 0 ? mergedProducts : SEED_PRODUCTS,
-          orders: mergedOrders,
-          cart: parsed.cart,
-          favorites: parsed.favorites,
+          products,
+          orders,
+          cart: parsed.cart.filter((item) => productIds.has(item.productId)),
+          favorites: parsed.favorites.filter((id) => productIds.has(id)),
           session: sanitizeSession({
             ...DEFAULT_SESSION,
             ...parsed.session,
@@ -159,8 +189,8 @@ function loadInitialState(): PersistedState {
     // Fallback
   }
   return {
-    products: SEED_PRODUCTS,
-    orders: SEED_ORDERS,
+    products: [],
+    orders: [],
     cart: DEFAULT_CART,
     favorites: DEFAULT_FAVORITES,
     session: DEFAULT_SESSION,
@@ -183,21 +213,19 @@ export default function App() {
     Record<string, string[]>
   >(initial.hiddenOrderIdsByUser);
 
-  const [threads, setThreads] = useState<ChatThread[]>(SEED_CHAT_THREADS);
+  const [threads, setThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [trackingOrderId, setTrackingOrderId] = useState<string>('');
 
-  const [mapsApiKey, setMapsApiKey] = useState<string>(
-    import.meta.env.VITE_GOOGLE_MAPS_API_KEY || ''
-  );
-  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false);
   const [claims, setClaims] = useState<ClaimItem[]>([]);
 
   const [currentView, setCurrentView] = useState<AppView>(() => {
     if (!initial.session.isAuthenticated) return 'login';
     const params = new URLSearchParams(window.location.search);
     const paramView = params.get('view') as AppView | null;
-    if (params.get('product')) return 'product-detail';
+    if (params.get('product') && initial.products.some((p) => p.id === params.get('product'))) {
+      return 'product-detail';
+    }
     if (paramView && ['explore', 'buyer-orders', 'chat', 'cart', 'profile', 'claims'].includes(paramView)) {
       return paramView;
     }
@@ -206,11 +234,11 @@ export default function App() {
   const [viewHistory, setViewHistory] = useState<AppView[]>([]);
   const [selectedProductId, setSelectedProductId] = useState<string>(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get('product') || 'platanos-verdes';
+    return params.get('product') || '';
   });
   const [exploreCategory, setExploreCategory] = useState<ProductCategory | 'Todos'>('Todos');
   const [exploreSearch, setExploreSearch] = useState<string>('');
-  const [lastOrder, setLastOrder] = useState<Order>(initial.orders[0] || SEED_ORDERS[0]);
+  const [lastOrder, setLastOrder] = useState<Order | null>(null);
   const [activeProducerModal, setActiveProducerModal] = useState<Producer | null>(null);
   const [invoiceModalOrder, setInvoiceModalOrder] = useState<Order | null>(null);
   const [toasts, setToasts] = useState<ToastNotification[]>([]);
@@ -239,32 +267,11 @@ export default function App() {
     }
   }, [products, orders, cart, favorites, session, hiddenChatIdsByUser, hiddenOrderIdsByUser]);
 
-  useEffect(() => {
-    const onQuotaExceeded = () => setMapsQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
-  }, []);
-
-  useEffect(() => {
-    if (!mapsApiKey) {
-      fetch(apiUrl('/api/config'))
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data: { mapsApiKey?: string } | null) => {
-          if (data?.mapsApiKey) {
-            setMapsApiKey(data.mapsApiKey);
-          }
-        })
-        .catch(() => {
-          // Ignore config fetch failure
-        });
-    }
-  }, [mapsApiKey]);
-
   const applyServerStock = useCallback(
     (
       stockByProductId?: Record<
         string,
-        { stock: number; maxStock: number; paused?: boolean }
+        { stock: number; maxStock: number; paused?: boolean; price?: number }
       >,
       customProducts?: Product[],
       reviewsByProductId?: Record<string, ProductReview[]>
@@ -313,6 +320,7 @@ export default function App() {
               ? Math.max(p.maxStock, entry.maxStock || entry.stock)
               : p.maxStock,
             paused: entry ? entry.paused ?? p.paused : p.paused,
+            price: entry?.price ?? p.price,
             reviews: mergedReviews,
             rating: nextRating,
             reviewCount: nextReviewCount,
@@ -326,7 +334,7 @@ export default function App() {
             .map((item) => {
               const entry = stockByProductId[item.productId];
               if (!entry) return item;
-              if (entry.stock <= 0) return null;
+              if (entry.paused || entry.stock <= MINIMUM_ORDERABLE_STOCK) return null;
               return {
                 ...item,
                 quantity: Math.min(item.quantity, entry.stock),
@@ -349,10 +357,12 @@ export default function App() {
             data: {
               stockByProductId?: Record<
                 string,
-                { stock: number; maxStock: number; paused?: boolean }
+                { stock: number; maxStock: number; paused?: boolean; price?: number }
               >;
               customProducts?: Product[];
               reviewsByProductId?: Record<string, ProductReview[]>;
+              orders?: Order[];
+              order?: Order;
             } | null
           ) => {
             if (data) {
@@ -399,7 +409,7 @@ export default function App() {
             status?: OrderStatus;
             stockByProductId?: Record<
               string,
-              { stock: number; maxStock: number; paused?: boolean }
+              { stock: number; maxStock: number; paused?: boolean; price?: number }
             >;
             customProducts?: Product[];
             reviewsByProductId?: Record<string, ProductReview[]>;
@@ -555,8 +565,13 @@ export default function App() {
   const handleAddToCart = useCallback(
     (productId: string, qty = 1) => {
       const product = products.find((p) => p.id === productId);
-      if (!product || product.stock === 0) {
-        showToast('Este producto no tiene stock disponible', 'warning');
+      if (!product || !isProductAvailableForPurchase(product)) {
+        showToast(
+          product?.paused
+            ? 'La publicación está en actualización'
+            : 'Este producto no tiene suficientes existencias disponibles',
+          'warning'
+        );
         return;
       }
       setCart((prev) => {
@@ -624,6 +639,22 @@ export default function App() {
 
   const handlePlaceOrder = useCallback(
     (newOrder: Order) => {
+      const unavailableItem = newOrder.items.find((item) => {
+        const product = products.find((entry) => entry.id === item.productId);
+        return (
+          !product ||
+          !isProductAvailableForPurchase(product) ||
+          item.quantity > product.stock
+        );
+      });
+      if (unavailableItem) {
+        showToast(
+          'No se pudo confirmar: revisa el stock y el estado de los productos.',
+          'warning'
+        );
+        return;
+      }
+
       setOrders((prev) => [newOrder, ...prev]);
       setProducts((prev) =>
         prev.map((p) => {
@@ -647,13 +678,52 @@ export default function App() {
       navigate('order-success');
       showToast(`Pedido #${newOrder.id} confirmado con éxito`);
     },
-    [navigate, showToast]
+    [navigate, products, showToast]
   );
 
   const handleDeleteOrder = useCallback(
     (orderId: string) => {
       const order = orders.find((item) => item.id === orderId);
-      if (!order || order.status !== 'completado') return;
+      if (!order) return;
+
+      if (order.status === 'nuevo') {
+        const cancelledOrder: Order = {
+          ...order,
+          status: 'cancelado',
+          estimatedDelivery: 'Pedido cancelado por el comprador',
+        };
+        setOrders((prev) =>
+          prev.map((item) => (item.id === orderId ? cancelledOrder : item))
+        );
+        setProducts((prev) =>
+          prev.map((product) => {
+            const ordered = order.items.find(
+              (item) => item.productId === product.id
+            );
+            return ordered
+              ? { ...product, stock: product.stock + ordered.quantity }
+              : product;
+          })
+        );
+        order.items.forEach((item) => {
+          const product = products.find((entry) => entry.id === item.productId);
+          if (!product) return;
+          fetch(apiUrl(`/api/products/${product.id}/stock`), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              stock: product.stock + item.quantity,
+              paused: product.paused,
+            }),
+          }).catch(() => {
+            // Keep the local cancellation if the server is temporarily unavailable.
+          });
+        });
+        showToast(`Pedido #${orderId} cancelado. El stock fue devuelto.`, 'info');
+        return;
+      }
+
+      if (order.status !== 'completado' && order.status !== 'cancelado') return;
       setHiddenOrderIdsByUser((prev) => {
         const hidden = prev[chatIdentityKey] || [];
         return hidden.includes(orderId)
@@ -662,7 +732,98 @@ export default function App() {
       });
       showToast(`Pedido #${orderId} eliminado de tu historial`, 'info');
     },
-    [chatIdentityKey, orders, showToast]
+    [chatIdentityKey, orders, products, showToast]
+  );
+
+  const handleUpdatePendingOrder = useCallback(
+    (orderId: string, draftItems: OrderItem[]): boolean => {
+      const order = orders.find((item) => item.id === orderId);
+      if (!order || order.status !== 'nuevo' || draftItems.length === 0) {
+        showToast('Solo se pueden modificar pedidos pendientes.', 'warning');
+        return false;
+      }
+
+      const oldQuantities = new Map(
+        order.items.map((item) => [item.productId, item.quantity])
+      );
+      const updatedItems: OrderItem[] = [];
+      for (const item of draftItems) {
+        const product = products.find((entry) => entry.id === item.productId);
+        const availableStock = product
+          ? product.stock + (oldQuantities.get(item.productId) || 0)
+          : 0;
+        const quantity = Math.floor(item.quantity);
+        if (
+          !product ||
+          product.paused ||
+          availableStock <= MINIMUM_ORDERABLE_STOCK ||
+          quantity < 1 ||
+          quantity > availableStock
+        ) {
+          showToast(
+            `${item.productName} no tiene existencias suficientes para ese cambio.`,
+            'warning'
+          );
+          return false;
+        }
+
+        updatedItems.push({
+          ...item,
+          productName: product.name,
+          producerName: product.producerName,
+          unit: product.unit,
+          unitPrice: product.price,
+          quantity,
+          subtotal: quantity * product.price,
+          imageUrl: product.imageUrl,
+          illustration: product.illustration,
+        });
+      }
+
+      const subtotal = updatedItems.reduce((sum, item) => sum + item.subtotal, 0);
+      const updatedOrder: Order = {
+        ...order,
+        items: updatedItems,
+        subtotal,
+        total: subtotal + order.deliveryCost,
+      };
+
+      setProducts((prev) =>
+        prev.map((product) => {
+          const previousQuantity = oldQuantities.get(product.id) || 0;
+          const nextQuantity =
+            updatedItems.find((item) => item.productId === product.id)?.quantity ||
+            0;
+          const nextStock = product.stock + previousQuantity - nextQuantity;
+          return nextStock === product.stock
+            ? product
+            : { ...product, stock: nextStock };
+        })
+      );
+      setOrders((prev) =>
+        prev.map((item) => (item.id === orderId ? updatedOrder : item))
+      );
+      products.forEach((product) => {
+        const previousQuantity = oldQuantities.get(product.id) || 0;
+        const nextQuantity =
+          updatedItems.find((item) => item.productId === product.id)?.quantity ||
+          0;
+        if (previousQuantity === nextQuantity) return;
+        fetch(apiUrl(`/api/products/${product.id}/stock`), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            stock: product.stock + previousQuantity - nextQuantity,
+            paused: product.paused,
+          }),
+        }).catch(() => {
+          // Keep the local edit if the server is temporarily unavailable.
+        });
+      });
+      showToast(`Pedido #${orderId} actualizado`);
+      return true;
+    },
+    [orders, products, showToast]
   );
 
   const handleAuthenticate = useCallback(
@@ -677,6 +838,27 @@ export default function App() {
     [navigate, showToast]
   );
 
+  const handleUpdateProfile = useCallback(
+    (updates: Partial<UserSession>) => {
+      const nextSession = sanitizeSession({ ...session, ...updates });
+      setSession(nextSession);
+      showToast('Datos del perfil actualizados correctamente');
+      if (nextSession.firebaseUid) {
+        void import('./services/googleAuth')
+          .then(({ updateGoogleProfile }) => updateGoogleProfile(nextSession))
+          .catch((error: unknown) => {
+            showToast(
+              error instanceof Error
+                ? `No se guardó el cambio en Firebase: ${error.message}`
+                : 'No se pudo guardar el cambio en Firebase.',
+              'warning'
+            );
+          });
+      }
+    },
+    [session, showToast]
+  );
+
   const handleUpdateStock = useCallback(
     (productId: string, newStock: number) => {
       const normalized = Math.max(0, Math.round(newStock));
@@ -687,7 +869,6 @@ export default function App() {
                 ...p,
                 stock: normalized,
                 maxStock: Math.max(p.maxStock, normalized),
-                paused: normalized > 0 ? false : p.paused,
               }
             : p
         )
@@ -695,13 +876,16 @@ export default function App() {
       fetch(apiUrl(`/api/products/${productId}/stock`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ stock: normalized }),
+        body: JSON.stringify({
+          stock: normalized,
+          paused: products.find((product) => product.id === productId)?.paused,
+        }),
       }).catch(() => {
         // Ignore network warning
       });
       showToast('Stock actualizado correctamente');
     },
-    [showToast]
+    [products, showToast]
   );
 
   const handleUpdatePrice = useCallback(
@@ -709,6 +893,13 @@ export default function App() {
       setProducts((prev) =>
         prev.map((p) => (p.id === productId ? { ...p, price: newPrice } : p))
       );
+      fetch(apiUrl(`/api/products/${productId}/stock`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ price: newPrice }),
+      }).catch(() => {
+        // Keep the local price if the server is temporarily unavailable.
+      });
       showToast('Precio actualizado correctamente');
     },
     [showToast]
@@ -716,13 +907,13 @@ export default function App() {
 
   const handleTogglePause = useCallback(
     (productId: string) => {
-      let nextPaused = false;
+      const currentProduct = products.find((product) => product.id === productId);
+      if (!currentProduct) return;
+      const nextPaused = !currentProduct.paused;
       setProducts((prev) =>
-        prev.map((p) => {
-          if (p.id !== productId) return p;
-          nextPaused = !p.paused;
-          return { ...p, paused: nextPaused };
-        })
+        prev.map((p) =>
+          p.id === productId ? { ...p, paused: nextPaused } : p
+        )
       );
       fetch(apiUrl(`/api/products/${productId}/stock`), {
         method: 'PATCH',
@@ -733,7 +924,7 @@ export default function App() {
       });
       showToast('Estado de publicación actualizado', 'info');
     },
-    [showToast]
+    [products, showToast]
   );
 
   const handlePublishProduct = useCallback(
@@ -823,12 +1014,26 @@ export default function App() {
     [showToast]
   );
 
-  const handleLogout = useCallback(() => {
+  const handleLogout = useCallback(async () => {
+    let googleSignOutFailed = false;
+    if (session.firebaseUid) {
+      try {
+        const { signOutGoogleUser } = await import('./services/googleAuth');
+        await signOutGoogleUser();
+      } catch {
+        googleSignOutFailed = true;
+      }
+    }
     setSession((prev) => ({ ...prev, isAuthenticated: false }));
     setViewHistory([]);
     setCurrentView('login');
-    showToast('Sesión cerrada', 'info');
-  }, [showToast]);
+    showToast(
+      googleSignOutFailed
+        ? 'Sesión cerrada en la app; no se pudo cerrar la sesión de Google.'
+        : 'Sesión cerrada',
+      googleSignOutFailed ? 'warning' : 'info'
+    );
+  }, [session.firebaseUid, showToast]);
 
   const handleAdvanceOrderStatus = useCallback(
     (orderId: string, nextStatus: OrderStatus) => {
@@ -973,17 +1178,36 @@ export default function App() {
       buyerName?: string;
       buyerLocation?: string;
     }) => {
-      const producer =
-        SEED_PRODUCERS.find((p) => p.id === params.producerId) || SEED_PRODUCERS[0];
+      const producerProduct = products.find(
+        (product) =>
+          product.producerId === params.producerId ||
+          product.id === params.productId
+      );
+      const producerId = params.producerId || producerProduct?.producerId;
+      if (!producerId) {
+        showToast('No se encontró el productor de este producto', 'warning');
+        return;
+      }
+      const producerName =
+        params.producerName || producerProduct?.producerName || 'Productor';
+      const farmName =
+        params.farmName || producerProduct?.farmName || producerName;
+      const initials = producerName
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((part) => part[0])
+        .join('')
+        .toUpperCase();
 
       try {
         const res = await fetch(apiUrl('/api/chats/open'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            producerId: producer.id,
-            producerName: params.producerName || producer.name,
-            farmName: params.farmName || producer.farmName,
+            producerId,
+            producerName,
+            farmName,
             buyerName: params.buyerName || session.name,
             buyerEmail: session.email,
             buyerLocation: params.buyerLocation || session.location,
@@ -1010,19 +1234,22 @@ export default function App() {
         // Fallback locally if server unreachable
       }
 
-      const existingLocal = threads.find((t) => t.producerId === producer.id);
+      const existingLocal = threads.find(
+        (thread) =>
+          thread.producerId === producerId &&
+          thread.buyerEmail.toLowerCase() === session.email.toLowerCase()
+      );
       if (existingLocal) {
         handleSelectThread(existingLocal.id);
       } else {
         const fallbackThread: ChatThread = {
-          id: `chat-${producer.id}`,
-          producerId: producer.id,
-          producerName: producer.name,
-          farmName: producer.farmName,
-          producerPhone: producer.phone,
-          producerProvince: producer.province,
-          producerAvatarUrl: producer.avatarUrl,
-          producerInitials: producer.initials,
+          id: `chat-${producerId}-${Date.now().toString(36)}`,
+          producerId,
+          producerName,
+          farmName,
+          producerPhone: '',
+          producerProvince: producerProduct?.province || '',
+          producerInitials: initials,
           buyerName: params.buyerName || session.name,
           buyerEmail: session.email,
           buyerLocation: params.buyerLocation || session.location,
@@ -1037,7 +1264,7 @@ export default function App() {
       }
       navigate('chat');
     },
-    [handleSelectThread, navigate, session.email, session.location, session.name, threads]
+    [handleSelectThread, navigate, products, session.email, session.location, session.name, showToast, threads]
   );
 
   const handleSendMessage = useCallback(
@@ -1099,8 +1326,11 @@ export default function App() {
       const producerId =
         order.producerId ||
         order.tracking?.producerId ||
-        matchedProduct?.producerId ||
-        'prod-ramon';
+        matchedProduct?.producerId;
+      if (!producerId) {
+        showToast('No se encontró el productor asociado a este pedido', 'warning');
+        return;
+      }
       openChatThread({
         producerId,
         producerName: firstItem?.producerName,
@@ -1111,43 +1341,25 @@ export default function App() {
         buyerLocation: `${order.municipality}, ${order.province}`,
       });
     },
-    [openChatThread, products]
+    [openChatThread, products, showToast]
   );
 
-  const selectedProduct =
-    products.find((p) => p.id === selectedProductId) || products[0];
-  const selectedProducer = SEED_PRODUCERS.find(
-    (pr) => pr.id === selectedProduct.producerId
-  );
+  const selectedProduct = products.find((p) => p.id === selectedProductId);
+  const producerDirectory = buildProducerDirectory(products);
+  const selectedProducer = selectedProduct
+    ? producerDirectory.find((producer) => producer.id === selectedProduct.producerId)
+    : undefined;
   const relatedProducts = products
-    .filter((p) => p.id !== selectedProduct.id && !p.paused && p.stock > 0)
+    .filter((p) => p.id !== selectedProduct?.id && !p.paused && p.stock > 0)
     .slice(0, 4);
 
-  const trackedOrder =
-    orders.find((o) => o.id === trackingOrderId) || orders[0] || SEED_ORDERS[0];
+  const trackedOrder = orders.find((o) => o.id === trackingOrderId);
 
   const totalCartItems = cart.reduce((sum, item) => sum + item.quantity, 0);
   const unreadMessagesCount = visibleThreads.reduce((sum, t) => sum + (t.unreadCount || 0), 0);
 
   return (
     <>
-      {mapsQuotaExceeded && (
-        <div className="w-full bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
-
       <AppShell
         currentView={currentView}
         onNavigate={navigate}
@@ -1161,7 +1373,7 @@ export default function App() {
           <BuyerHomeView
             session={session}
             products={products}
-            producers={SEED_PRODUCERS}
+            producers={producerDirectory}
             favorites={favorites}
             onToggleFavorite={handleToggleFavorite}
             onAddToCart={handleAddToCart}
@@ -1184,7 +1396,7 @@ export default function App() {
           />
         )}
 
-        {currentView === 'product-detail' && (
+        {currentView === 'product-detail' && selectedProduct && (
           <ProductDetailView
             product={selectedProduct}
             producer={selectedProducer}
@@ -1232,7 +1444,7 @@ export default function App() {
           />
         )}
 
-        {currentView === 'order-success' && (
+        {currentView === 'order-success' && lastOrder && (
           <OrderSuccessView
             order={lastOrder}
             onTrackOrder={handleTrackOrder}
@@ -1242,13 +1454,10 @@ export default function App() {
           />
         )}
 
-        {currentView === 'order-tracking' && (
+        {currentView === 'order-tracking' && trackedOrder && (
           <OrderTrackingView
             order={trackedOrder}
-            mapsApiKey={mapsApiKey}
-            onBack={handleBack}
             onOpenChat={handleOpenChatForOrder}
-            onUpdateTracking={handleUpdateTracking}
           />
         )}
 
@@ -1279,11 +1488,13 @@ export default function App() {
         {currentView === 'buyer-orders' && (
           <BuyerOrdersView
             orders={buyerVisibleOrders}
+            products={products}
             onExplore={() => navigate('explore')}
             onTrackOrder={handleTrackOrder}
             onChatOrder={handleOpenChatForOrder}
             onReorder={handleReorder}
             onDeleteOrder={handleDeleteOrder}
+            onUpdateOrder={handleUpdatePendingOrder}
             onViewInvoice={(ord) => setInvoiceModalOrder(ord)}
           />
         )}
@@ -1306,10 +1517,7 @@ export default function App() {
             unreadMessagesCount={unreadMessagesCount}
             onNavigate={navigate}
             onSelectProduct={handleSelectProduct}
-            onUpdateProfile={(updates) => {
-              setSession((prev) => sanitizeSession({ ...prev, ...updates }));
-              showToast('Datos del perfil actualizados correctamente');
-            }}
+            onUpdateProfile={handleUpdateProfile}
             onLogout={handleLogout}
           />
         )}
@@ -1334,9 +1542,6 @@ export default function App() {
             products={products}
             orders={orders}
             onNavigate={navigate}
-            onRestockProduct={(id) => {
-              handleUpdateStock(id, 60);
-            }}
           />
         )}
 
@@ -1365,6 +1570,7 @@ export default function App() {
             onAdvanceOrderStatus={handleAdvanceOrderStatus}
             onChatWithBuyer={handleOpenChatForOrder}
             onTrackOrder={handleTrackOrder}
+            onUpdateTracking={handleUpdateTracking}
             onViewInvoice={(ord) => setInvoiceModalOrder(ord)}
           />
         )}

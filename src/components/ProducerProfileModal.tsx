@@ -76,13 +76,17 @@ export const ProducerProfileModal: React.FC<ProducerProfileModalProps> = ({
               <div className="flex flex-wrap items-center gap-2 text-xs text-on-surface-variant mt-1">
                 <span className="inline-flex items-center gap-1">
                   <MapPin className="w-3.5 h-3.5 text-leaf-green" />
-                  {producer.location} · {producer.distanceKm} km
+                  {producer.location}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1 font-medium text-on-surface tabular-nums">
-                  <Star className="w-3.5 h-3.5 text-warm-orange fill-warm-orange" />
-                  {producer.rating} ({producer.reviewCount})
-                </span>
+                {producer.distanceKm > 0 && <span>{producer.distanceKm} km</span>}
+                {producer.reviewCount > 0 ? (
+                  <span className="inline-flex items-center gap-1 font-medium text-on-surface tabular-nums">
+                    <Star className="w-3.5 h-3.5 text-warm-orange fill-warm-orange" />
+                    {producer.rating} ({producer.reviewCount})
+                  </span>
+                ) : (
+                  <span>Sin reseñas</span>
+                )}
               </div>
             </div>
           </div>
@@ -98,6 +102,7 @@ export const ProducerProfileModal: React.FC<ProducerProfileModalProps> = ({
 
         {/* Contact & Freight Availability */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {producer.phone && (
           <a
             href={`tel:${producer.phone}`}
             className="bg-surface-container-low hover:bg-surface-container rounded-xl p-3.5 flex items-center gap-3 transition-colors"
@@ -112,6 +117,7 @@ export const ProducerProfileModal: React.FC<ProducerProfileModalProps> = ({
               </p>
             </div>
           </a>
+          )}
 
           <div
             className={`rounded-xl p-3.5 flex items-center gap-3 ${
@@ -132,7 +138,11 @@ export const ProducerProfileModal: React.FC<ProducerProfileModalProps> = ({
             <div className="min-w-0">
               <p className="text-[11px] opacity-80">Servicio de flete</p>
               <p className="text-sm font-semibold truncate">
-                {producer.hasFreight ? 'Sí tiene flete' : 'No tiene flete'}
+                {producer.hasFreight === undefined
+                  ? 'Por coordinar'
+                  : producer.hasFreight
+                  ? 'Sí tiene flete'
+                  : 'No tiene flete'}
               </p>
             </div>
           </div>
@@ -156,14 +166,20 @@ export const ProducerProfileModal: React.FC<ProducerProfileModalProps> = ({
           <span>Chatear con {producer.name.split(' ').slice(0, 2).join(' ')}</span>
         </button>
 
-        <div className="bg-surface-container-low rounded-xl p-4">
-          <p className="text-xs font-semibold text-leaf-green mb-1">
-            {producer.specialty}
-          </p>
-          <p className="text-sm text-on-surface-variant leading-relaxed">
-            {producer.bio}
-          </p>
-        </div>
+        {(producer.specialty || producer.bio) && (
+          <div className="bg-surface-container-low rounded-xl p-4">
+            {producer.specialty && (
+              <p className="text-xs font-semibold text-leaf-green mb-1">
+                {producer.specialty}
+              </p>
+            )}
+            {producer.bio && (
+              <p className="text-sm text-on-surface-variant leading-relaxed">
+                {producer.bio}
+              </p>
+            )}
+          </div>
+        )}
 
         <div>
           <div className="flex items-center justify-between mb-3">

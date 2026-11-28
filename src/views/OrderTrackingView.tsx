@@ -1,12 +1,4 @@
-/// <reference types="google.maps" />
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  APIProvider,
-  AdvancedMarker,
-  Map as GoogleMap,
-  useMap,
-  useMapsLibrary,
-} from '@vis.gl/react-google-maps';
+import React from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -15,301 +7,60 @@ import {
   Navigation,
   Package,
   Phone,
-  Sprout,
   Truck,
 } from 'lucide-react';
-import { getLocationCoords } from '../data/dominicanLocations';
-import { LatLngPoint, Order, OrderStatus, OrderTracking } from '../types';
+import { FreeRouteMap } from '../components/FreeRouteMap';
+import { Order, OrderStatus } from '../types';
 import { formatCurrency } from '../utils/format';
 
 interface OrderTrackingViewProps {
   order: Order;
-  mapsApiKey: string;
-  onBack: () => void;
   onOpenChat: (order: Order) => void;
-  onUpdateTracking: (
-    orderId: string,
-    tracking: OrderTracking,
-    nextStatus?: OrderStatus
-  ) => void;
-}
-
-const CHECKPOINTS = [
-  { progress: 15, label: 'Cosecha empacada y verificada en finca', status: 'nuevo' as OrderStatus },
-  { progress: 35, label: 'Cargado en transporte refrigerado · Saliendo de finca', status: 'preparacion' as OrderStatus },
-  { progress: 65, label: 'En tránsito por carretera principal hacia tu provincia', status: 'enviado' as OrderStatus },
-  { progress: 88, label: 'A pocos minutos de tu dirección de entrega', status: 'enviado' as OrderStatus },
-  { progress: 100, label: 'Pedido entregado en destino', status: 'completado' as OrderStatus },
-];
-
-interface RouteLayerProps {
-  origin: LatLngPoint;
-  destination: LatLngPoint;
-  currentPosition: LatLngPoint;
-  originName: string;
-  destinationLabel: string;
-  driverName: string;
-  progressPercent: number;
-  onRouteComputed: (data: {
-    distanceKm: number;
-    durationMinutes: number;
-    pathPoints: LatLngPoint[];
-  }) => void;
-}
-
-const DeliveryRouteMapContent: React.FC<RouteLayerProps> = ({
-  origin,
-  destination,
-  currentPosition,
-  originName,
-  destinationLabel,
-  driverName,
-  progressPercent,
-  onRouteComputed,
-}) => {
-  const map = useMap();
-  const routesLib = useMapsLibrary('routes');
-  const polylinesRef = useRef<google.maps.Polyline[]>([]);
-
-  useEffect(() => {
-    if (!routesLib || !map) return;
-
-    polylinesRef.current.forEach((p) => p.setMap(null));
-    polylinesRef.current = [];
-
-    let cancelled = false;
-
-    const request = {
-      origin,
-      destination,
-      travelMode: 'DRIVING',
-      fields: ['path', 'distanceMeters', 'durationMillis', 'viewport', 'legs'],
-    };
-
-    const RouteClass = (routesLib as unknown as { Route?: { computeRoutes: (req: unknown) => Promise<{ routes: any[] }> } }).Route;
-
-    if (!RouteClass?.computeRoutes) {
-      return;
-    }
-
-    RouteClass.computeRoutes(request)
-      .then(({ routes }) => {
-        if (cancelled || !routes || routes.length === 0) return;
-
-        const primaryRoute = routes[0];
-        if (typeof primaryRoute.createPolylines === 'function') {
-          const newPolylines: google.maps.Polyline[] = primaryRoute.createPolylines();
-          newPolylines.forEach((polyline) => {
-            polyline.setOptions({
-              strokeColor: '#1B4332',
-              strokeOpacity: 0.9,
-              strokeWeight: 6,
-            });
-            polyline.setMap(map);
-          });
-          polylinesRef.current = newPolylines;
-        }
-
-        if (primaryRoute.viewport) {
-          map.fitBounds(primaryRoute.viewport);
-        }
-
-        const extractedPoints: LatLngPoint[] = [];
-        const routePath = primaryRoute.path;
-        if (Array.isArray(routePath)) {
-          routePath.forEach((pt: google.maps.LatLng | { lat: () => number; lng: () => number }) => {
-            if (typeof pt.lat === 'function' && typeof pt.lng === 'function') {
-              extractedPoints.push({ lat: pt.lat(), lng: pt.lng() });
-            }
-          });
-        }
-
-        const distanceKm = Number(((primaryRoute.distanceMeters || 0) / 1000).toFixed(1));
-        const durationMinutes = Math.max(
-          1,
-          Math.round((primaryRoute.durationMillis || 0) / 60000)
-        );
-
-        onRouteComputed({
-          distanceKm,
-          durationMinutes,
-          pathPoints: extractedPoints,
-        });
-      })
-      .catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (
-          msg.includes('RESOURCE_EXHAUSTED') ||
-          msg.includes('OVER_QUERY_LIMIT') ||
-          msg.includes('429') ||
-          msg.toLowerCase().includes('quota')
-        ) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-        }
-        console.error('Error computing route with Routes API:', err);
-      });
-
-    return () => {
-      cancelled = true;
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
-    };
-  }, [routesLib, map, origin.lat, origin.lng, destination.lat, destination.lng, onRouteComputed]);
-
-  return (
-    <>
-      {/* Origin Farm Marker */}
-      <AdvancedMarker position={origin} title={originName}>
-        <div className="flex flex-col items-center">
-          <div className="px-2.5 py-1 rounded-lg bg-forest-green text-pure-white text-[11px] font-headline font-bold shadow-md whitespace-nowrap mb-1">
-            {originName}
-          </div>
-          <div className="w-8 h-8 rounded-full bg-forest-green text-pure-white border-2 border-pure-white shadow-md flex items-center justify-center">
-            <Sprout className="w-4 h-4" />
-          </div>
-        </div>
-      </AdvancedMarker>
-
-      {/* Live Delivery Vehicle Marker */}
-      <AdvancedMarker
-        position={currentPosition}
-        title={`${driverName} (${progressPercent}%)`}
-        zIndex={30}
-      >
-        <div className="flex flex-col items-center">
-          <div className="px-2.5 py-1 rounded-lg bg-warm-orange text-pure-white text-[11px] font-headline font-bold shadow-lg whitespace-nowrap mb-1">
-            Flete en camino
-          </div>
-          <div className="w-10 h-10 rounded-full bg-warm-orange text-pure-white border-[3px] border-pure-white shadow-xl flex items-center justify-center">
-            <Truck className="w-5 h-5" />
-          </div>
-        </div>
-      </AdvancedMarker>
-
-      {/* Buyer Destination Marker */}
-      <AdvancedMarker position={destination} title={destinationLabel}>
-        <div className="flex flex-col items-center">
-          <div className="px-2.5 py-1 rounded-lg bg-pure-white text-on-surface text-[11px] font-headline font-bold shadow-md border border-outline-variant/40 whitespace-nowrap mb-1">
-            Tu destino
-          </div>
-          <div className="w-8 h-8 rounded-full bg-on-surface text-pure-white border-2 border-pure-white shadow-md flex items-center justify-center">
-            <MapPin className="w-4 h-4" />
-          </div>
-        </div>
-      </AdvancedMarker>
-    </>
-  );
-};
-
-function interpolatePoint(
-  origin: LatLngPoint,
-  destination: LatLngPoint,
-  pathPoints: LatLngPoint[],
-  progressPercent: number
-): LatLngPoint {
-  const ratio = Math.min(1, Math.max(0, progressPercent / 100));
-  if (pathPoints.length >= 2) {
-    const idx = Math.min(
-      pathPoints.length - 1,
-      Math.round(ratio * (pathPoints.length - 1))
-    );
-    return pathPoints[idx];
-  }
-  return {
-    lat: origin.lat + (destination.lat - origin.lat) * ratio,
-    lng: origin.lng + (destination.lng - origin.lng) * ratio,
-  };
 }
 
 export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
   order,
-  mapsApiKey,
-  onBack,
   onOpenChat,
-  onUpdateTracking,
 }) => {
-  const defaultTracking: OrderTracking = useMemo(() => {
-    if (order.tracking) return order.tracking;
-    const destCoords = getLocationCoords(order.province, order.municipality);
-    const origCoords = getLocationCoords('Espaillat', 'Moca');
-    const baseProgress =
-      order.status === 'completado'
-        ? 100
-        : order.status === 'enviado'
-        ? 65
-        : order.status === 'preparacion'
-        ? 30
-        : 12;
-    return {
-      orderId: order.id,
-      producerId: order.producerId || 'prod-ramon',
-      originName: order.items[0]?.producerName || 'Finca Productora',
-      originLocation: 'Moca, Espaillat',
-      originCoords: origCoords,
-      destinationCoords: destCoords,
-      currentCoords: interpolatePoint(origCoords, destCoords, [], baseProgress),
-      progressPercent: baseProgress,
-      etaMinutes: order.status === 'completado' ? 0 : 28,
-      distanceKm: order.status === 'completado' ? 0 : 18.4,
-      driverName: `${order.items[0]?.producerName || 'Productor'} · Flete Directo`,
-      driverPhone: '809-555-2410',
-      vehicleLabel: 'Camioneta de carga agrícola',
-      currentCheckpoint:
-        order.status === 'completado'
-          ? 'Entregado en tu dirección'
-          : 'En ruta hacia tu destino',
-      updatedAt: 'Ahora mismo',
-    };
-  }, [order]);
+  const tracking = order.tracking;
+  if (!tracking) {
+    return (
+      <div className="rounded-2xl bg-surface-container-low p-8 text-center">
+        <h1 className="text-xl font-headline font-bold text-on-surface">
+          Seguimiento del pedido #{order.id}
+        </h1>
+        <p className="mt-2 text-sm text-on-surface-variant">
+          El productor todavía no ha compartido información de ubicación para este pedido.
+        </p>
+        <button
+          type="button"
+          onClick={() => onOpenChat(order)}
+          className="mt-5 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-pure-white cursor-pointer"
+        >
+          Contactar al productor
+        </button>
+      </div>
+    );
+  }
 
-  const [routePath, setRoutePath] = useState<LatLngPoint[]>([]);
-  const [totalRouteKm, setTotalRouteKm] = useState<number>(
-    defaultTracking.distanceKm > 0 ? Math.round(defaultTracking.distanceKm * 2.2) : 45
-  );
-  const [totalRouteMinutes, setTotalRouteMinutes] = useState<number>(
-    defaultTracking.etaMinutes > 0 ? Math.round(defaultTracking.etaMinutes * 2.1) : 60
-  );
-
-  const handleRouteComputed = useMemo(
-    () =>
-      (data: { distanceKm: number; durationMinutes: number; pathPoints: LatLngPoint[] }) => {
-        if (data.distanceKm > 0) setTotalRouteKm(data.distanceKm);
-        if (data.durationMinutes > 0) setTotalRouteMinutes(data.durationMinutes);
-        if (data.pathPoints.length > 0) setRoutePath(data.pathPoints);
-      },
-    []
-  );
-
-  const currentPosition = useMemo(() => {
-    if (routePath.length >= 2) {
-      return interpolatePoint(
-        defaultTracking.originCoords,
-        defaultTracking.destinationCoords,
-        routePath,
-        defaultTracking.progressPercent
-      );
-    }
-    return defaultTracking.currentCoords;
-  }, [defaultTracking, routePath]);
-
-  const remainingFraction = Math.max(0, 1 - defaultTracking.progressPercent / 100);
-  const liveEtaMinutes =
-    order.status === 'completado' || defaultTracking.progressPercent >= 100
-      ? 0
-      : Math.max(2, Math.round(totalRouteMinutes * remainingFraction));
-  const liveDistanceKm =
-    order.status === 'completado' || defaultTracking.progressPercent >= 100
-      ? 0
-      : Number((totalRouteKm * remainingFraction).toFixed(1));
-
-  const arrivalTimeLabel = useMemo(() => {
-    if (liveEtaMinutes === 0) return 'Entregado';
-    const arrival = new Date(Date.now() + liveEtaMinutes * 60000);
-    return arrival.toLocaleTimeString('es-DO', {
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-  }, [liveEtaMinutes]);
+  const isDelivered = order.status === 'completado';
+  const isInTransit = order.status === 'enviado' && tracking.progressPercent > 0;
+  const hasRoute = (isInTransit || isDelivered) && tracking.progressPercent > 0;
+  const liveEtaMinutes = isDelivered ? 0 : isInTransit ? tracking.etaMinutes : null;
+  const arrivalTimeLabel =
+    liveEtaMinutes === null
+      ? 'Pendiente de salida'
+      : liveEtaMinutes === 0
+      ? 'Entregado'
+      : new Date(Date.now() + liveEtaMinutes * 60000).toLocaleTimeString('es-DO', {
+          hour: 'numeric',
+          minute: '2-digit',
+        });
+  const updatedAtDate = new Date(tracking.updatedAt);
+  const updatedAtLabel = Number.isNaN(updatedAtDate.getTime())
+    ? tracking.updatedAt
+    : updatedAtDate.toLocaleString('es-DO');
+  const currentPosition = tracking.currentCoords;
 
   const steps: { id: OrderStatus; label: string; sub: string }[] = [
     { id: 'nuevo', label: 'Pedido confirmado', sub: 'Recibido por la finca' },
@@ -320,29 +71,6 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
 
   const activeStepIdx = steps.findIndex((s) => s.id === order.status);
 
-  const handleAdvanceRoute = () => {
-    const nextCheckpoint =
-      CHECKPOINTS.find((cp) => cp.progress > defaultTracking.progressPercent) ||
-      CHECKPOINTS[CHECKPOINTS.length - 1];
-    const nextCoords = interpolatePoint(
-      defaultTracking.originCoords,
-      defaultTracking.destinationCoords,
-      routePath,
-      nextCheckpoint.progress
-    );
-    const nextRemain = Math.max(0, 1 - nextCheckpoint.progress / 100);
-    const updated: OrderTracking = {
-      ...defaultTracking,
-      currentCoords: nextCoords,
-      progressPercent: nextCheckpoint.progress,
-      etaMinutes: nextCheckpoint.progress >= 100 ? 0 : Math.max(2, Math.round(totalRouteMinutes * nextRemain)),
-      distanceKm: nextCheckpoint.progress >= 100 ? 0 : Number((totalRouteKm * nextRemain).toFixed(1)),
-      currentCheckpoint: nextCheckpoint.label,
-      updatedAt: 'Ahora mismo',
-    };
-    onUpdateTracking(order.id, updated, nextCheckpoint.status);
-  };
-
   return (
     <div className="flex flex-col gap-5 pb-8">
       {/* Top summary bar */}
@@ -352,13 +80,15 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
             #{order.id}
           </span>
           <span className="text-xs font-medium text-on-surface-variant">
-            Actualizado {defaultTracking.updatedAt}
+            Actualizado {updatedAtLabel}
           </span>
         </div>
         <h1 className="text-xl font-headline font-bold text-on-surface mt-0.5">
-          {liveEtaMinutes === 0
+          {isDelivered
             ? '¡Pedido entregado en tu destino!'
-            : `Llega en ${liveEtaMinutes} min · ${arrivalTimeLabel}`}
+            : isInTransit
+            ? `Llega en ${tracking.etaMinutes} min · ${arrivalTimeLabel}`
+            : 'Esperando la salida del productor'}
         </h1>
       </div>
 
@@ -366,97 +96,73 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Live Interactive Google Map */}
         <div className="lg:col-span-7 relative rounded-2xl overflow-hidden shadow-[0_6px_20px_rgba(27,67,50,0.1)] bg-surface-container border border-outline-variant/30">
-          <div className="w-full h-[300px] sm:h-[380px] lg:h-[460px]">
-            {mapsApiKey ? (
-              <APIProvider
-                apiKey={mapsApiKey}
-                libraries={['routes']}
-                language="es"
-                region="DO"
-              >
-                <GoogleMap
-                  mapId="DEMO_MAP_ID"
-                  defaultCenter={currentPosition}
-                  defaultZoom={10}
-                  gestureHandling="greedy"
-                  disableDefaultUI
-                  internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-                  className="w-full h-full"
-                >
-                  <DeliveryRouteMapContent
-                    origin={defaultTracking.originCoords}
-                    destination={defaultTracking.destinationCoords}
-                    currentPosition={currentPosition}
-                    originName={defaultTracking.originName}
-                    destinationLabel={`${order.municipality}, ${order.province}`}
-                    driverName={defaultTracking.driverName}
-                    progressPercent={defaultTracking.progressPercent}
-                    onRouteComputed={handleRouteComputed}
-                  />
-                </GoogleMap>
-              </APIProvider>
-            ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-surface-container-low gap-2">
-                <Navigation className="w-8 h-8 text-leaf-green" />
-                <p className="text-sm font-headline font-bold text-on-surface">
-                  Cargando mapa de ruta en vivo...
-                </p>
-                <p className="text-xs text-on-surface-variant max-w-xs">
-                  {defaultTracking.originLocation} → {order.municipality}, {order.province}
-                </p>
-              </div>
-            )}
-          </div>
-
-          {/* Floating Uber-style ETA & Checkpoint Banner */}
-          <div className="absolute top-3.5 left-3.5 right-3.5 bg-pure-white/95 backdrop-blur-md rounded-xl p-3.5 shadow-lg border border-outline-variant/25 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-forest-green text-pure-white flex items-center justify-center shrink-0">
-                <Clock className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-leaf-green truncate">
-                  {defaultTracking.currentCheckpoint}
-                </p>
-                <p className="text-sm font-headline font-bold text-on-surface tabular-nums">
-                  {liveEtaMinutes === 0
-                    ? 'Entrega completada'
-                    : `${liveEtaMinutes} min estimados · ${liveDistanceKm} km restantes`}
-                </p>
-              </div>
+          {hasRoute ? (
+            <div className="w-full h-[300px] sm:h-[380px] lg:h-[460px]">
+              <FreeRouteMap
+                origin={tracking.originCoords}
+                destination={tracking.destinationCoords}
+                currentPosition={currentPosition}
+                originName={tracking.originName}
+                destinationLabel={`${order.municipality}, ${order.province}`}
+                progressPercent={tracking.progressPercent}
+              />
             </div>
-            <span className="text-xs font-headline font-bold text-forest-green bg-light-green px-2.5 py-1 rounded-md tabular-nums shrink-0">
-              {defaultTracking.progressPercent}%
-            </span>
-          </div>
+          ) : (
+            <div className="min-h-[300px] sm:min-h-[380px] lg:min-h-[460px] p-8 flex flex-col items-center justify-center text-center">
+              <Navigation className="w-10 h-10 text-outline mb-3" />
+              <p className="text-sm font-semibold text-on-surface">
+                El mapa aparecerá cuando el pedido esté en ruta
+              </p>
+              <p className="mt-1 max-w-xs text-xs text-on-surface-variant">
+                El productor todavía no ha compartido una ubicación GPS para este pedido.
+              </p>
+            </div>
+          )}
 
-          {/* Bottom Map Progress Strip */}
-          <div className="bg-pure-white p-3.5 border-t border-surface-container flex items-center justify-between gap-3">
-            <div className="flex-1">
-              <div className="h-2 w-full rounded-full bg-surface-container overflow-hidden">
-                <div
-                  className="h-full bg-forest-green rounded-full transition-all duration-500"
-                  style={{ width: `${defaultTracking.progressPercent}%` }}
-                />
-              </div>
-              <div className="flex justify-between text-[11px] text-on-surface-variant mt-1.5">
-                <span className="truncate">{defaultTracking.originLocation}</span>
-                <span className="truncate font-semibold text-on-surface">
-                  {order.municipality}, {order.province}
+          {hasRoute && (
+            <>
+              <div className="absolute top-3.5 left-3.5 right-3.5 bg-pure-white/95 backdrop-blur-md rounded-xl p-3.5 shadow-lg border border-outline-variant/25 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-forest-green text-pure-white flex items-center justify-center shrink-0">
+                    <Clock className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-leaf-green truncate">
+                      {tracking.currentCheckpoint}
+                    </p>
+                    <p className="text-sm font-headline font-bold text-on-surface tabular-nums">
+                      {isDelivered
+                        ? 'Entrega completada'
+                        : `${tracking.etaMinutes} min estimados · ${tracking.distanceKm} km restantes`}
+                    </p>
+                  </div>
+                </div>
+                <span className="text-xs font-headline font-bold text-forest-green bg-light-green px-2.5 py-1 rounded-md tabular-nums shrink-0">
+                  {tracking.progressPercent}%
                 </span>
               </div>
-            </div>
 
-            {defaultTracking.progressPercent < 100 && (
-              <button
-                type="button"
-                onClick={handleAdvanceRoute}
-                className="px-3 py-2 rounded-xl bg-light-green hover:bg-secondary-container text-forest-green text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              >
-                Actualizar tramo
-              </button>
-            )}
-          </div>
+              <div className="bg-pure-white p-3.5 border-t border-surface-container flex items-center justify-between gap-3">
+                <div className="flex-1">
+                  <div className="h-2 w-full rounded-full bg-surface-container overflow-hidden">
+                    <div
+                      className="h-full bg-forest-green rounded-full transition-all duration-500"
+                      style={{ width: `${tracking.progressPercent}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between text-[11px] text-on-surface-variant mt-1.5">
+                    <span className="truncate">{tracking.originLocation}</span>
+                    <span className="truncate font-semibold text-on-surface">
+                      {order.municipality}, {order.province}
+                    </span>
+                  </div>
+                </div>
+                <span className="text-[11px] text-on-surface-variant whitespace-nowrap">
+                  Ubicación compartida por el productor
+                </span>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Driver Card, Timeline & Order Summary */}
@@ -471,23 +177,25 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                 <div className="min-w-0">
                   <p className="text-xs text-on-surface-variant">Unidad de entrega</p>
                   <h2 className="text-sm md:text-base font-headline font-bold text-on-surface truncate">
-                    {defaultTracking.driverName}
+                    {tracking.driverName || 'Sin asignar'}
                   </h2>
                   <p className="text-xs text-leaf-green font-medium truncate">
-                    {defaultTracking.vehicleLabel}
+                    {tracking.vehicleLabel || 'Información de entrega pendiente'}
                   </p>
                 </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <a
-                href={`tel:${defaultTracking.driverPhone}`}
-                className="h-11 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-              >
-                <Phone className="w-4 h-4 text-forest-green" />
-                <span>Llamar</span>
-              </a>
+            <div className={`grid ${tracking.driverPhone ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5`}>
+              {tracking.driverPhone && (
+                <a
+                  href={`tel:${tracking.driverPhone}`}
+                  className="h-11 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Phone className="w-4 h-4 text-forest-green" />
+                  <span>Llamar</span>
+                </a>
+              )}
               <button
                 type="button"
                 onClick={() => onOpenChat(order)}

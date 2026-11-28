@@ -1,6 +1,6 @@
 # Mano a Mano — Compilación Android (APK / AAB) y Publicación Web
 
-El proyecto ya incluye tanto la compilación web optimizada (`dist/`) con soporte PWA/TWA como el proyecto nativo Android con Capacitor (`android/`, ID `do.manoamano.app`).
+El proyecto ya incluye tanto la compilación web optimizada (`dist/`) con soporte PWA/TWA como el proyecto nativo Android con Capacitor (`android/`, ID `com.manoamano.app`).
 
 ## 1. Generar el APK o Android App Bundle (.aab) para tu página oficial o Google Play
 
@@ -30,5 +30,5 @@ El proyecto ya incluye tanto la compilación web optimizada (`dist/`) con soport
 
 ## 2. Publicar o incrustar en tu página oficial
 
-- Sube el contenido de `dist/` o ejecuta `npm run start` en tu servidor (el archivo `public/.well-known/assetlinks.json` ya está incluido para verificación Trusted Web Activity / App Links con el paquete `do.manoamano.app`).
+- Sube el contenido de `dist/` o ejecuta `npm run start` en tu servidor (el archivo `public/.well-known/assetlinks.json` ya está incluido para verificación Trusted Web Activity / App Links con el paquete `com.manoamano.app`).
 - Reemplaza el fingerprint SHA-256 en `public/.well-known/assetlinks.json` por el de tu firma de producción cuando publiques el APK/AAB.

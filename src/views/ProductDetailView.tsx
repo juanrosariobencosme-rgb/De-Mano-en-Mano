@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { Producer, Product } from '../types';
 import { formatCurrency } from '../utils/format';
+import { isProductAvailableForPurchase } from '../utils/productAvailability';
 import { MediaCard } from '../components/MediaCard';
 
 interface ProductDetailViewProps {
@@ -92,6 +93,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
   const maxOrderable = Math.max(1, product.stock);
   const totalEstimated = qty * product.price;
+  const isAvailable = isProductAvailableForPurchase(product);
+  const unavailableMessage = product.paused
+    ? 'Publicación en actualización. Vuelve pronto para comprar.'
+    : product.stock === 0
+    ? 'Producto agotado temporalmente.'
+    : 'Existencias muy bajas. La compra está pausada temporalmente.';
 
   const handleQtyChange = (delta: number) => {
     setQty((prev) => Math.min(maxOrderable, Math.max(1, prev + delta)));
@@ -216,7 +223,14 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           </div>
 
           {/* Interactive Quantity Selector */}
-          <div className="bg-surface-container-low rounded-2xl p-4 flex flex-col gap-3">
+          <div className={`rounded-2xl p-4 flex flex-col gap-3 ${
+            isAvailable ? 'bg-surface-container-low' : 'bg-surface-container-high'
+          }`}>
+            {!isAvailable && (
+              <p className="text-xs font-semibold text-on-surface-variant">
+                {unavailableMessage}
+              </p>
+            )}
             <div className="flex items-center justify-between gap-4">
               <div>
                 <p className="text-sm font-headline font-bold text-on-surface">
@@ -230,7 +244,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handleQtyChange(-1)}
-                  disabled={qty <= 1}
+                  disabled={!isAvailable || qty <= 1}
                   aria-label="Disminuir cantidad"
                   className="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-on-surface disabled:opacity-40 cursor-pointer"
                 >
@@ -242,6 +256,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   max={maxOrderable}
                   step={1}
                   value={qty}
+                  disabled={!isAvailable}
                   onChange={(event) => {
                     const value = Number(event.target.value);
                     if (Number.isFinite(value)) {
@@ -254,7 +269,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handleQtyChange(1)}
-                  disabled={qty >= maxOrderable}
+                  disabled={!isAvailable || qty >= maxOrderable}
                   aria-label="Aumentar cantidad"
                   className="w-9 h-9 rounded-lg bg-primary text-pure-white flex items-center justify-center disabled:opacity-40 cursor-pointer"
                 >
@@ -433,12 +448,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         </div>
         <button
           type="button"
-          disabled={product.stock === 0}
+          disabled={!isAvailable}
           onClick={() => onAddToCart(product.id, qty)}
-          className="bg-primary hover:bg-primary-container text-pure-white font-headline text-sm font-semibold px-5 py-3 rounded-xl flex items-center gap-2 shadow-md active:scale-95 transition-transform cursor-pointer"
+          className="bg-primary hover:bg-primary-container disabled:bg-surface-container-high disabled:text-on-surface-variant disabled:cursor-not-allowed text-pure-white font-headline text-sm font-semibold px-5 py-3 rounded-xl flex items-center gap-2 shadow-md active:scale-95 transition-transform cursor-pointer"
         >
           <ShoppingCart className="w-4 h-4" />
-          <span>Agregar al carrito</span>
+          <span>{isAvailable ? 'Agregar al carrito' : 'No disponible'}</span>
         </button>
       </div>
     </div>

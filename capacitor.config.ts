@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'do.manoamano.app',
+  appId: 'com.manoamano.app',
   appName: 'Mano a Mano',
   webDir: 'dist',
   backgroundColor: '#fbf9f6',

@@ -28,6 +28,7 @@ export type ProductCategory =
   | 'Granos'
   | 'Lácteos'
   | 'Huevos'
+  | 'Ganado'
   | 'Tubérculos';
 
 export type IllustrationKind =
@@ -63,7 +64,7 @@ export interface Producer {
   bio: string;
   specialty: string;
   phone: string;
-  hasFreight: boolean;
+  hasFreight?: boolean;
   freightNote?: string;
   avatarUrl?: string;
   initials: string;
@@ -112,7 +113,12 @@ export interface CartItem {
   quantity: number;
 }
 
-export type OrderStatus = 'nuevo' | 'preparacion' | 'enviado' | 'completado';
+export type OrderStatus =
+  | 'nuevo'
+  | 'preparacion'
+  | 'enviado'
+  | 'completado'
+  | 'cancelado';
 
 export type DeliveryMethod = 'domicilio' | 'retiro';
 export type PaymentMethod = 'contra_entrega' | 'transferencia' | 'tarjeta';
@@ -154,10 +160,12 @@ export interface OrderTracking {
 
 export interface Order {
   id: string;
+  createdAt?: string;
   createdAtLabel: string;
   status: OrderStatus;
   producerId?: string;
   buyerName: string;
+  buyerEmail?: string;
   buyerInitials: string;
   buyerPhone: string;
   buyerAddress: string;
@@ -208,6 +216,7 @@ export interface ChatThread {
 export interface UserSession {
   isAuthenticated: boolean;
   role: UserRole;
+  firebaseUid?: string;
   name: string;
   email: string;
   phone: string;

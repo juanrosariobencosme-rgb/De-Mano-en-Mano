@@ -30,7 +30,7 @@ export const OrderSuccessView: React.FC<OrderSuccessViewProps> = ({
 }) => {
   const paymentText =
     order.paymentMethod === 'tarjeta'
-      ? 'Tarjeta terminada en •4892'
+      ? 'Tarjeta'
       : order.paymentMethod === 'transferencia'
       ? 'Transferencia bancaria'
       : 'Pago contra entrega';

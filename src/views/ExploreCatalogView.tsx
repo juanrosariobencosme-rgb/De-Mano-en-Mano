@@ -13,6 +13,7 @@ import {
 import { DR_PROVINCES, getMunicipalitiesByProvince } from '../data/dominicanLocations';
 import { Product, ProductCategory } from '../types';
 import { formatCurrency } from '../utils/format';
+import { isProductAvailableForPurchase } from '../utils/productAvailability';
 import { MediaCard } from '../components/MediaCard';
 
 interface ExploreCatalogViewProps {
@@ -27,15 +28,15 @@ interface ExploreCatalogViewProps {
 
 type SortOption = 'popular' | 'price_asc' | 'price_desc' | 'newest';
 
-const CATEGORIES: (ProductCategory | 'Todos')[] = [
-  'Todos',
-  'Mariscos',
-  'Tubérculos',
-  'Frutas',
-  'Vegetales',
-  'Granos',
-  'Lácteos',
-  'Huevos',
+const CATEGORIES: { value: ProductCategory; label: string }[] = [
+  { value: 'Mariscos', label: 'Pescados y mariscos' },
+  { value: 'Tubérculos', label: 'Tubérculos y raíces' },
+  { value: 'Frutas', label: 'Frutas' },
+  { value: 'Vegetales', label: 'Vegetales' },
+  { value: 'Granos', label: 'Granos y cereales' },
+  { value: 'Lácteos', label: 'Lácteos' },
+  { value: 'Huevos', label: 'Huevos' },
+  { value: 'Ganado', label: 'Ganado' },
 ];
 
 export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
@@ -48,8 +49,8 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
   onSelectProduct,
 }) => {
   const [search, setSearch] = useState(initialSearch);
-  const [selectedCategory, setSelectedCategory] = useState<ProductCategory | 'Todos'>(
-    initialCategory
+  const [selectedCategories, setSelectedCategories] = useState<ProductCategory[]>(
+    initialCategory === 'Todos' ? [] : [initialCategory]
   );
   const [sortBy, setSortBy] = useState<SortOption>('popular');
   const [filterOpen, setFilterOpen] = useState(false);
@@ -70,6 +71,7 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
   }, [selectedProvince]);
 
   const activeFiltersCount =
+    selectedCategories.length +
     (selectedProvince !== 'Todas' ? 1 : 0) +
     (selectedMunicipality !== 'Todos' ? 1 : 0) +
     (organicOnly ? 1 : 0) +
@@ -77,9 +79,10 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
 
   const filteredProducts = useMemo(() => {
     return products
-      .filter((p) => !p.paused && p.stock > 0)
-      .filter((p) =>
-        selectedCategory === 'Todos' ? true : p.category === selectedCategory
+      .filter((p) => p.paused || p.stock > 0)
+      .filter(
+        (p) =>
+          selectedCategories.length === 0 || selectedCategories.includes(p.category)
       )
       .filter((p) =>
         selectedProvince === 'Todas' ? true : p.province === selectedProvince
@@ -109,7 +112,7 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
       });
   }, [
     products,
-    selectedCategory,
+    selectedCategories,
     selectedProvince,
     selectedMunicipality,
     organicOnly,
@@ -136,7 +139,7 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar mariscos, camarones, pescados, plátanos, café..."
+            placeholder="Buscar pescados enteros, camarones, frutas, granos..."
             className="bg-transparent w-full text-sm md:text-base text-on-surface placeholder:text-outline focus:outline-none"
           />
           {search && (
@@ -164,27 +167,6 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
             </span>
           )}
         </button>
-      </div>
-
-      {/* Category Filter Tabs */}
-      <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-        {CATEGORIES.map((category) => {
-          const active = selectedCategory === category;
-          return (
-            <button
-              key={category}
-              type="button"
-              onClick={() => setSelectedCategory(category)}
-              className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                active
-                  ? 'bg-primary text-pure-white font-semibold shadow-sm'
-                  : 'bg-surface-container-high text-on-surface-variant hover:bg-surface-variant'
-              }`}
-            >
-              {category}
-            </button>
-          );
-        })}
       </div>
 
       {/* Sorting & Count Bar */}
@@ -217,16 +199,16 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
       {filteredProducts.length === 0 ? (
         <div className="bg-surface-container-low rounded-2xl p-10 text-center flex flex-col items-center gap-3">
           <p className="text-base font-headline font-bold text-on-surface">
-            No encontramos cosechas con esos filtros
+            No encontramos productos con esos filtros
           </p>
           <p className="text-sm text-on-surface-variant max-w-md">
-            Prueba ampliando el precio máximo o seleccionando otra provincia para ver más productos frescos.
+            Prueba cambiando las categorías, el municipio o la provincia.
           </p>
           <button
             type="button"
             onClick={() => {
               setSearch('');
-              setSelectedCategory('Todos');
+              setSelectedCategories([]);
               setSelectedProvince('Todas');
               setSelectedMunicipality('Todos');
               setOrganicOnly(false);
@@ -242,11 +224,19 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
           {filteredProducts.map((product) => {
             const isFav = favorites.includes(product.id);
             const justAdded = addedId === product.id;
+            const isAvailable = isProductAvailableForPurchase(product);
+            const unavailableLabel = product.paused
+              ? 'Publicación en actualización'
+              : product.stock === 0
+              ? 'Agotado'
+              : 'Stock muy bajo';
 
             return (
               <article
                 key={product.id}
-                className="bg-pure-white rounded-2xl overflow-hidden shadow-[0_4px_12px_rgba(27,67,50,0.06)] flex flex-col justify-between hover:-translate-y-0.5 hover:shadow-md transition-all"
+                className={`bg-pure-white rounded-2xl overflow-hidden shadow-[0_4px_12px_rgba(27,67,50,0.06)] flex flex-col justify-between transition-all ${
+                  isAvailable ? 'hover:-translate-y-0.5 hover:shadow-md' : 'opacity-70'
+                }`}
               >
                 <div className="relative aspect-[4/3] w-full overflow-hidden">
                   <button
@@ -258,6 +248,7 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
                       imageUrl={product.imageUrl}
                       illustration={product.illustration}
                       alt={product.name}
+                      grayscale={!isAvailable}
                       className="w-full h-full"
                     />
                   </button>
@@ -271,8 +262,16 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
                   >
                     <Heart className={`w-4 h-4 ${isFav ? 'fill-warm-orange' : ''}`} />
                   </button>
-                  <div className="absolute bottom-2.5 left-2.5 bg-primary/85 backdrop-blur-sm text-pure-white text-[11px] px-2 py-0.5 rounded-md font-medium tabular-nums">
-                    {product.stock} {product.unit} disp.
+                  <div
+                    className={`absolute bottom-2.5 left-2.5 backdrop-blur-sm text-[11px] px-2 py-0.5 rounded-md font-medium ${
+                      isAvailable
+                        ? 'bg-primary/85 text-pure-white'
+                        : 'bg-surface-container-high text-on-surface'
+                    }`}
+                  >
+                    {isAvailable
+                      ? `${product.stock} ${product.unit} disp.`
+                      : unavailableLabel}
                   </div>
                 </div>
 
@@ -313,13 +312,20 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleQuickAdd(product.id)}
-                      className={`w-full h-10 rounded-xl text-pure-white text-sm font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      disabled={!isAvailable}
+                      className={`w-full h-10 rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                        !isAvailable
+                          ? 'bg-surface-container-high text-on-surface-variant cursor-not-allowed'
+                          : `text-pure-white cursor-pointer ${
                         justAdded
                           ? 'bg-primary'
                           : 'bg-leaf-green hover:bg-primary active:scale-95'
+                            }`
                       }`}
                     >
-                      {justAdded ? (
+                      {!isAvailable ? (
+                        <span>No disponible ahora</span>
+                      ) : justAdded ? (
                         <>
                           <Check className="w-4 h-4" />
                           <span>¡Agregado!</span>
@@ -364,6 +370,37 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
               >
                 <X className="w-5 h-5" />
               </button>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-sm font-semibold text-on-surface">
+                Productos que buscas
+              </p>
+              <div className="max-h-44 overflow-y-auto rounded-xl border border-outline-variant/40 divide-y divide-outline-variant/30">
+                {CATEGORIES.map(({ value, label }) => (
+                  <label
+                    key={value}
+                    className="flex items-center gap-3 px-3 py-2.5 text-sm text-on-surface cursor-pointer hover:bg-surface-container-low"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedCategories.includes(value)}
+                      onChange={(event) => {
+                        setSelectedCategories((current) =>
+                          event.target.checked
+                            ? [...current, value]
+                            : current.filter((category) => category !== value)
+                        );
+                      }}
+                      className="w-4 h-4 accent-leaf-green"
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+              <p className="text-xs text-on-surface-variant">
+                Puedes marcar más de una categoría.
+              </p>
             </div>
 
             <div className="space-y-2">
@@ -442,6 +479,7 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setSelectedCategories([]);
                   setSelectedProvince('Todas');
                   setSelectedMunicipality('Todos');
                   setOrganicOnly(false);

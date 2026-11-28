@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { Geolocation } from '@capacitor/geolocation';
 import {
   CheckCircle2,
   Eye,
   FileText,
+  LocateFixed,
   MapPin,
   MessageCircle,
   Navigation,
@@ -20,6 +23,7 @@ interface ProducerOrdersViewProps {
   onAdvanceOrderStatus: (orderId: string, nextStatus: OrderStatus) => void;
   onChatWithBuyer: (order: Order) => void;
   onTrackOrder: (orderId: string) => void;
+  onUpdateTracking: (orderId: string, tracking: NonNullable<Order['tracking']>) => void;
   onViewInvoice?: (order: Order) => void;
 }
 
@@ -28,6 +32,7 @@ const TABS: { id: OrderStatus; label: string }[] = [
   { id: 'preparacion', label: 'En preparación' },
   { id: 'enviado', label: 'Enviados' },
   { id: 'completado', label: 'Completados' },
+  { id: 'cancelado', label: 'Cancelados' },
 ];
 
 export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
@@ -35,11 +40,173 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
   onAdvanceOrderStatus,
   onChatWithBuyer,
   onTrackOrder,
+  onUpdateTracking,
   onViewInvoice,
 }) => {
   const [activeTab, setActiveTab] = useState<OrderStatus>('nuevo');
   const [search, setSearch] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [sharingOrderId, setSharingOrderId] = useState<string | null>(null);
+  const [locationError, setLocationError] = useState('');
+  const stopWatchingRef = useRef<(() => void) | null>(null);
+  const lastLocationSentAtRef = useRef(0);
+  const latestOrdersRef = useRef(orders);
+  latestOrdersRef.current = orders;
+
+  useEffect(() => {
+    if (!sharingOrderId) return;
+    setLocationError('');
+    let cancelled = false;
+    const handleCoordinates = (latitude: number, longitude: number) => {
+        const now = Date.now();
+        if (now - lastLocationSentAtRef.current < 5000) return;
+        lastLocationSentAtRef.current = now;
+        const order = latestOrdersRef.current.find(
+          (entry) => entry.id === sharingOrderId
+        );
+        if (!order?.tracking) return;
+
+        const currentCoords = { lat: latitude, lng: longitude };
+        const distanceBetween = (
+          first: { lat: number; lng: number },
+          second: { lat: number; lng: number }
+        ) => {
+          const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
+          const latitudeDelta = toRadians(second.lat - first.lat);
+          const longitudeDelta = toRadians(second.lng - first.lng);
+          const value =
+            Math.sin(latitudeDelta / 2) ** 2 +
+            Math.cos(toRadians(first.lat)) *
+              Math.cos(toRadians(second.lat)) *
+              Math.sin(longitudeDelta / 2) ** 2;
+          return 6371 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+        };
+        const fullDistance = distanceBetween(
+          order.tracking.originCoords,
+          order.tracking.destinationCoords
+        );
+        const remainingDistance = distanceBetween(
+          currentCoords,
+          order.tracking.destinationCoords
+        );
+        const progressPercent =
+          fullDistance > 0
+            ? Math.max(
+                order.tracking.progressPercent,
+                Math.min(
+                  99,
+                  Math.round(((fullDistance - remainingDistance) / fullDistance) * 100)
+                )
+              )
+            : order.tracking.progressPercent;
+        const updatedAt = new Date().toLocaleTimeString('es-DO', {
+          hour: 'numeric',
+          minute: '2-digit',
+        });
+
+        onUpdateTracking(order.id, {
+          ...order.tracking,
+          currentCoords,
+          progressPercent,
+          distanceKm: Number(remainingDistance.toFixed(1)),
+          etaMinutes: Math.max(2, Math.round((remainingDistance / 35) * 60)),
+          currentCheckpoint: 'Ubicación GPS compartida por el productor',
+          updatedAt,
+        });
+    };
+    const showLocationError = (message?: string) => {
+      setLocationError(
+        message || 'No se pudo obtener la ubicación GPS. Comprueba la señal y vuelve a intentarlo.'
+      );
+      setSharingOrderId(null);
+    };
+
+    const startWatching = async () => {
+      const options = {
+        enableHighAccuracy: true,
+        maximumAge: 5000,
+        timeout: 15000,
+      };
+
+      if (Capacitor.isNativePlatform()) {
+        const permissions = await Geolocation.checkPermissions();
+        const granted =
+          permissions.location === 'granted' ||
+          permissions.coarseLocation === 'granted';
+        const finalPermissions = granted
+          ? permissions
+          : await Geolocation.requestPermissions({ permissions: ['location'] });
+        if (
+          finalPermissions.location !== 'granted' &&
+          finalPermissions.coarseLocation !== 'granted'
+        ) {
+          showLocationError('Permite el acceso a la ubicación para compartir el recorrido.');
+          return;
+        }
+
+        const watchId = await Geolocation.watchPosition(
+          options,
+          (position, error) => {
+            if (error) {
+              showLocationError(error.message);
+              return;
+            }
+            if (position) {
+              handleCoordinates(
+                position.coords.latitude,
+                position.coords.longitude
+              );
+            }
+          }
+        );
+        const stopWatching = () => {
+          void Geolocation.clearWatch({ id: watchId });
+        };
+        if (cancelled) {
+          stopWatching();
+        } else {
+          stopWatchingRef.current = stopWatching;
+        }
+        return;
+      }
+
+      if (!navigator.geolocation) {
+        showLocationError('Este dispositivo no permite compartir ubicación GPS.');
+        return;
+      }
+
+      const watchId = navigator.geolocation.watchPosition(
+        ({ coords }) => handleCoordinates(coords.latitude, coords.longitude),
+        (error) =>
+          showLocationError(
+            error.code === error.PERMISSION_DENIED
+              ? 'Permite el acceso a la ubicación para compartir el recorrido.'
+              : undefined
+          ),
+        options
+      );
+      const stopWatching = () => navigator.geolocation.clearWatch(watchId);
+      if (cancelled) {
+        stopWatching();
+      } else {
+        stopWatchingRef.current = stopWatching;
+      }
+    };
+
+    startWatching().catch((error: unknown) => {
+      showLocationError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo activar el GPS en este dispositivo.'
+      );
+    });
+
+    return () => {
+      cancelled = true;
+      stopWatchingRef.current?.();
+      stopWatchingRef.current = null;
+    };
+  }, [sharingOrderId, onUpdateTracking]);
 
   const counts = useMemo(() => {
     return {
@@ -47,6 +214,7 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
       preparacion: orders.filter((o) => o.status === 'preparacion').length,
       enviado: orders.filter((o) => o.status === 'enviado').length,
       completado: orders.filter((o) => o.status === 'completado').length,
+      cancelado: orders.filter((o) => o.status === 'cancelado').length,
     };
   }, [orders]);
 
@@ -124,6 +292,11 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
       </div>
 
       {/* Quick Search */}
+      {locationError && (
+        <p role="alert" className="rounded-xl bg-error-container px-3.5 py-2.5 text-xs text-on-error-container">
+          {locationError}
+        </p>
+      )}
       <div className="relative">
         <Search className="w-4 h-4 text-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2" />
         <input
@@ -167,6 +340,8 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
                         ? 'bg-secondary-fixed text-on-secondary-fixed'
                         : order.status === 'enviado'
                         ? 'bg-warm-orange/15 text-warm-orange'
+                        : order.status === 'cancelado'
+                        ? 'bg-error-container text-error'
                         : 'bg-surface-container-high text-on-surface'
                     }`}
                   >
@@ -297,10 +472,31 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
                   ) : (
                     <div className="h-10 rounded-xl bg-light-green/60 text-leaf-green text-xs font-semibold flex items-center justify-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Listo</span>
+                      <span>{order.status === 'cancelado' ? 'Cancelado' : 'Listo'}</span>
                     </div>
                   )}
                 </div>
+                {order.status === 'enviado' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocationError('');
+                      setSharingOrderId((current) =>
+                        current === order.id ? null : order.id
+                      );
+                    }}
+                    className={`h-10 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      sharingOrderId === order.id
+                        ? 'bg-warm-orange/15 text-warm-orange'
+                        : 'bg-surface-container text-forest-green hover:bg-light-green'
+                    }`}
+                  >
+                    <LocateFixed className="w-4 h-4" />
+                    {sharingOrderId === order.id
+                      ? 'Dejar de compartir ubicación'
+                      : 'Compartir ubicación GPS'}
+                  </button>
+                )}
               </article>
             );
           })}

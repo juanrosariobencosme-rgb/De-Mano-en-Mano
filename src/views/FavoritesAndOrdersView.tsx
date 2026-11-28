@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   BadgeCheck,
+  BellRing,
   Check,
   ChevronRight,
   Edit3,
@@ -10,6 +11,7 @@ import {
   Mail,
   MapPin,
   MessageCircle,
+  Minus,
   Navigation,
   Package,
   Phone,
@@ -24,9 +26,9 @@ import {
   X,
 } from 'lucide-react';
 import { DR_PROVINCES, getMunicipalitiesByProvince } from '../data/dominicanLocations';
-import { DON_RAMON_IMAGE_URL } from '../data/seedData';
-import { AppView, Order, OrderStatus, Product, UserSession } from '../types';
+import { AppView, Order, OrderItem, OrderStatus, Product, UserSession } from '../types';
 import { formatCurrency, formatCurrencyCompact } from '../utils/format';
+import { isProductAvailableForPurchase } from '../utils/productAvailability';
 import { MediaCard } from '../components/MediaCard';
 
 /* -------------------- FAVORITES VIEW -------------------- */
@@ -81,10 +83,14 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-          {favProducts.map((product) => (
+          {favProducts.map((product) => {
+            const isAvailable = isProductAvailableForPurchase(product);
+            return (
             <article
               key={product.id}
-              className="bg-pure-white rounded-2xl overflow-hidden shadow-[0_4px_12px_rgba(27,67,50,0.06)] flex flex-col justify-between"
+              className={`bg-pure-white rounded-2xl overflow-hidden shadow-[0_4px_12px_rgba(27,67,50,0.06)] flex flex-col justify-between ${
+                isAvailable ? '' : 'opacity-70'
+              }`}
             >
               <div className="relative aspect-[4/3]">
                 <button
@@ -96,9 +102,15 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
                     imageUrl={product.imageUrl}
                     illustration={product.illustration}
                     alt={product.name}
+                    grayscale={!isAvailable}
                     className="w-full h-full"
                   />
                 </button>
+                {!isAvailable && (
+                  <span className="absolute bottom-2.5 left-2.5 rounded-md bg-surface-container-high px-2 py-1 text-[10px] font-semibold text-on-surface">
+                    {product.paused ? 'Actualizando' : 'No disponible'}
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => onToggleFavorite(product.id)}
@@ -124,7 +136,8 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onAddToCart(product.id)}
-                    className="w-8 h-8 rounded-lg bg-leaf-green text-pure-white flex items-center justify-center hover:bg-primary cursor-pointer"
+                    disabled={!isAvailable}
+                    className="w-8 h-8 rounded-lg bg-leaf-green text-pure-white flex items-center justify-center hover:bg-primary cursor-pointer disabled:bg-surface-container-high disabled:text-on-surface-variant disabled:cursor-not-allowed"
                     aria-label="Agregar al carrito"
                   >
                     <Plus className="w-4 h-4" />
@@ -132,7 +145,8 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
                 </div>
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -142,11 +156,13 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
 /* -------------------- BUYER ORDERS VIEW -------------------- */
 interface BuyerOrdersViewProps {
   orders: Order[];
+  products: Product[];
   onExplore: () => void;
   onTrackOrder: (orderId: string) => void;
   onChatOrder: (order: Order) => void;
   onReorder: (order: Order) => void;
   onDeleteOrder: (orderId: string) => void;
+  onUpdateOrder: (orderId: string, items: OrderItem[]) => boolean;
   onViewInvoice?: (order: Order) => void;
 }
 
@@ -155,24 +171,95 @@ const STATUS_DISPLAY: Record<OrderStatus, { label: string; tone: string }> = {
   preparacion: { label: 'En preparación', tone: 'bg-light-green text-leaf-green' },
   enviado: { label: 'En camino', tone: 'bg-secondary-fixed text-on-secondary-fixed' },
   completado: { label: 'Entregado', tone: 'bg-surface-container-high text-on-surface' },
+  cancelado: { label: 'Cancelado', tone: 'bg-error-container text-error' },
 };
 
 export const BuyerOrdersView: React.FC<BuyerOrdersViewProps> = ({
   orders,
+  products,
   onExplore,
   onTrackOrder,
   onChatOrder,
   onReorder,
   onDeleteOrder,
+  onUpdateOrder,
   onViewInvoice,
 }) => {
-  const [filter, setFilter] = useState<'todos' | 'activos' | 'completado'>('todos');
+  const [filter, setFilter] = useState<
+    'todos' | 'activos' | 'completado' | 'cancelado'
+  >('todos');
+  const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
+  const [draftItems, setDraftItems] = useState<OrderItem[]>([]);
+  const [newProductId, setNewProductId] = useState('');
+  const [editError, setEditError] = useState('');
 
   const filteredOrders = useMemo(() => {
-    if (filter === 'activos') return orders.filter((o) => o.status !== 'completado');
+    if (filter === 'activos') {
+      return orders.filter(
+        (o) => o.status !== 'completado' && o.status !== 'cancelado'
+      );
+    }
     if (filter === 'completado') return orders.filter((o) => o.status === 'completado');
+    if (filter === 'cancelado') return orders.filter((o) => o.status === 'cancelado');
     return orders;
   }, [orders, filter]);
+
+  const startEditingOrder = (order: Order) => {
+    setEditingOrderId(order.id);
+    setDraftItems(order.items.map((item) => ({ ...item })));
+    setNewProductId(products.find(isProductAvailableForPurchase)?.id || '');
+    setEditError('');
+  };
+
+  const addProductToDraft = () => {
+    const product = products.find((entry) => entry.id === newProductId);
+    if (!product || !isProductAvailableForPurchase(product)) {
+      setEditError('Ese producto no está disponible en este momento.');
+      return;
+    }
+
+    setDraftItems((current) => {
+      const existing = current.find((item) => item.productId === product.id);
+      if (existing) {
+        return current.map((item) =>
+          item.productId === product.id
+            ? {
+                ...item,
+                quantity: item.quantity + 1,
+                subtotal: (item.quantity + 1) * item.unitPrice,
+              }
+            : item
+        );
+      }
+
+      return [
+        ...current,
+        {
+          productId: product.id,
+          productName: product.name,
+          producerName: product.producerName,
+          quantity: 1,
+          unit: product.unit,
+          unitPrice: product.price,
+          subtotal: product.price,
+          imageUrl: product.imageUrl,
+          illustration: product.illustration,
+        },
+      ];
+    });
+    setEditError('');
+  };
+
+  const saveEditedOrder = () => {
+    if (!editingOrderId || draftItems.length === 0) {
+      setEditError('El pedido debe conservar al menos un producto.');
+      return;
+    }
+    if (onUpdateOrder(editingOrderId, draftItems)) {
+      setEditingOrderId(null);
+    }
+  };
+  const editingOrder = orders.find((order) => order.id === editingOrderId);
 
   return (
     <div className="flex flex-col gap-4">
@@ -192,11 +279,15 @@ export const BuyerOrdersView: React.FC<BuyerOrdersViewProps> = ({
               { id: 'todos' as const, label: `Todos (${orders.length})` },
               {
                 id: 'activos' as const,
-                label: `En curso (${orders.filter((o) => o.status !== 'completado').length})`,
+                label: `En curso (${orders.filter((o) => o.status !== 'completado' && o.status !== 'cancelado').length})`,
               },
               {
                 id: 'completado' as const,
                 label: `Entregados (${orders.filter((o) => o.status === 'completado').length})`,
+              },
+              {
+                id: 'cancelado' as const,
+                label: `Cancelados (${orders.filter((o) => o.status === 'cancelado').length})`,
               },
             ].map((tab) => (
               <button
@@ -239,7 +330,7 @@ export const BuyerOrdersView: React.FC<BuyerOrdersViewProps> = ({
                 key={order.id}
                 className="bg-pure-white rounded-2xl p-5 shadow-[0_4px_12px_rgba(27,67,50,0.06)] flex flex-col gap-3.5"
               >
-                <div className="flex items-center justify-between pb-2.5 border-b border-surface-container">
+                <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-surface-container">
                   <div>
                     <span className="font-mono text-sm font-bold text-primary">
                       #{order.id}
@@ -248,11 +339,51 @@ export const BuyerOrdersView: React.FC<BuyerOrdersViewProps> = ({
                       {order.createdAtLabel}
                     </p>
                   </div>
-                  <span
-                    className={`px-2.5 py-1 rounded-md text-xs font-semibold ${st.tone}`}
-                  >
-                    {st.label}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`px-2.5 py-1 rounded-md text-xs font-semibold ${st.tone}`}
+                    >
+                      {st.label}
+                    </span>
+                    {order.status === 'nuevo' && (
+                      <button
+                        type="button"
+                        onClick={() => startEditingOrder(order)}
+                        aria-label={`Modificar pedido ${order.id}`}
+                        title="Modificar pedido"
+                        className="w-8 h-8 rounded-lg bg-surface-container text-on-surface-variant hover:bg-light-green hover:text-forest-green flex items-center justify-center cursor-pointer"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                    )}
+                    {(order.status === 'nuevo' ||
+                      order.status === 'completado' ||
+                      order.status === 'cancelado') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const message =
+                            order.status === 'nuevo'
+                              ? `¿Rechazar y cancelar el pedido #${order.id}?`
+                              : `¿Eliminar el pedido #${order.id} de tu historial?`;
+                          if (window.confirm(message)) onDeleteOrder(order.id);
+                        }}
+                        aria-label={
+                          order.status === 'nuevo'
+                            ? `Rechazar pedido ${order.id}`
+                            : `Eliminar pedido ${order.id} del historial`
+                        }
+                        title={
+                          order.status === 'nuevo'
+                            ? 'Rechazar pedido'
+                            : 'Eliminar del historial'
+                        }
+                        className="w-8 h-8 rounded-lg bg-error-container/70 text-error hover:bg-error-container flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex flex-col gap-1.5">
@@ -315,32 +446,156 @@ export const BuyerOrdersView: React.FC<BuyerOrdersViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    disabled={order.status === 'cancelado'}
                     onClick={() => onTrackOrder(order.id)}
-                    className="h-10 rounded-xl bg-forest-green hover:bg-primary text-pure-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    className="h-10 rounded-xl bg-forest-green hover:bg-primary disabled:bg-surface-container-high disabled:text-on-surface-variant text-pure-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
                   >
                     <Navigation className="w-3.5 h-3.5" />
                     <span>
-                      {order.status === 'completado' ? 'Ruta' : 'Seguir'}
+                      {order.status === 'cancelado'
+                        ? 'Cancelado'
+                        : order.status === 'completado'
+                        ? 'Ruta'
+                        : 'Seguir'}
                     </span>
                   </button>
                 </div>
-                {order.status === 'completado' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (window.confirm(`¿Eliminar el pedido #${order.id} de tu historial?`)) {
-                        onDeleteOrder(order.id);
-                      }
-                    }}
-                    className="h-9 rounded-xl border border-error/20 text-error hover:bg-error/5 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Eliminar pedido entregado</span>
-                  </button>
-                )}
               </article>
             );
           })}
+        </div>
+      )}
+
+      {editingOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-on-surface/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-order-title"
+          onClick={() => setEditingOrderId(null)}
+        >
+          <div
+            className="bg-pure-white w-full sm:max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 id="edit-order-title" className="text-lg font-headline font-bold">
+                  Modificar pedido #{editingOrder.id}
+                </h2>
+                <p className="text-xs text-on-surface-variant">
+                  Disponible antes de que el productor lo acepte.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingOrderId(null)}
+                aria-label="Cerrar edición"
+                className="w-9 h-9 rounded-full bg-surface-container flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              {draftItems.map((item) => (
+                <div
+                  key={item.productId}
+                  className="flex items-center gap-2 rounded-xl bg-surface-container-low p-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-on-surface truncate">
+                      {item.productName}
+                    </p>
+                    <p className="text-xs text-on-surface-variant">
+                      {formatCurrency(item.unitPrice)} / {item.unit}
+                    </p>
+                  </div>
+                  <input
+                    type="number"
+                    min={1}
+                    value={item.quantity}
+                    aria-label={`Cantidad de ${item.productName}`}
+                    onChange={(event) => {
+                      const quantity = Math.max(1, Number(event.target.value) || 1);
+                      setDraftItems((current) =>
+                        current.map((entry) =>
+                          entry.productId === item.productId
+                            ? {
+                                ...entry,
+                                quantity,
+                                subtotal: quantity * entry.unitPrice,
+                              }
+                            : entry
+                        )
+                      );
+                    }}
+                    className="w-16 h-9 rounded-lg bg-pure-white text-center text-sm font-bold"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraftItems((current) =>
+                        current.filter((entry) => entry.productId !== item.productId)
+                      )
+                    }
+                    aria-label={`Quitar ${item.productName} del pedido`}
+                    className="w-9 h-9 rounded-lg bg-error-container text-error flex items-center justify-center"
+                  >
+                    <Minus className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex gap-2">
+              <select
+                value={newProductId}
+                onChange={(event) => setNewProductId(event.target.value)}
+                aria-label="Producto para agregar al pedido"
+                className="flex-1 h-10 rounded-xl bg-surface-container-low px-3 text-xs"
+              >
+                {products.filter(isProductAvailableForPurchase).map((product) => (
+                  <option key={product.id} value={product.id}>
+                    {product.name} · {formatCurrency(product.price)}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={addProductToDraft}
+                disabled={!newProductId}
+                className="h-10 px-3 rounded-xl bg-light-green text-forest-green text-xs font-semibold disabled:opacity-40"
+              >
+                <Plus className="w-4 h-4 inline mr-1" />
+                Agregar
+              </button>
+            </div>
+
+            {editError && (
+              <p role="alert" className="text-xs text-error">
+                {editError}
+              </p>
+            )}
+
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingOrderId(null)}
+                className="flex-1 h-11 rounded-xl bg-surface-container text-sm font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={saveEditedOrder}
+                disabled={draftItems.length === 0}
+                className="flex-1 h-11 rounded-xl bg-primary text-pure-white text-sm font-semibold disabled:opacity-40"
+              >
+                Guardar cambios
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
@@ -485,33 +740,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       .slice(0, 4);
   }, [isProducer, products, orders, session.farmName, session.name]);
 
-  const isProducerPhoto =
-    isProducer &&
-    (session.name.toLowerCase().includes('ramón') ||
-      session.farmName?.toLowerCase() === 'finca moca');
-
   return (
     <div className="flex flex-col gap-4 max-w-3xl w-full mx-auto">
       {/* Cabecera de Perfil */}
       <section className="bg-pure-white rounded-2xl p-4 sm:p-5 shadow-[0_4px_12px_rgba(27,67,50,0.06)] flex flex-col gap-4 overflow-hidden">
         <div className="flex items-center gap-3.5 min-w-0">
-          {isProducerPhoto ? (
-            <img
-              src={DON_RAMON_IMAGE_URL}
-              alt={session.name}
-              referrerPolicy="no-referrer"
-              className="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover shadow-sm shrink-0"
-            />
-          ) : (
-            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-forest-green text-pure-white flex items-center justify-center font-headline font-bold text-lg sm:text-xl shrink-0">
-              {session.name
-                .split(' ')
-                .map((w) => w[0])
-                .slice(0, 2)
-                .join('')
-                .toUpperCase()}
-            </div>
-          )}
+          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-forest-green text-pure-white flex items-center justify-center font-headline font-bold text-lg sm:text-xl shrink-0">
+            {session.name
+              .split(' ')
+              .map((w) => w[0])
+              .slice(0, 2)
+              .join('')
+              .toUpperCase()}
+          </div>
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -554,8 +795,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             onClick={() => onNavigate('claims')}
             className="h-10 px-3.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-xs font-semibold text-on-surface inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
           >
-            <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-warm-orange" />
-            <span>Reclamaciones</span>
+            {isProducer ? (
+              <BellRing className="w-3.5 h-3.5 shrink-0 text-warm-orange" />
+            ) : (
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-warm-orange" />
+            )}
+            <span>{isProducer ? 'Avisos de entrega' : 'Reclamaciones'}</span>
           </button>
           <button
             type="button"
@@ -610,7 +855,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   required
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  placeholder="809-555-0000"
+                  placeholder="Tu número de teléfono"
                   className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green tabular-nums"
                 />
               </div>
@@ -637,7 +882,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     type="text"
                     value={farmName}
                     onChange={(e) => setFarmName(e.target.value)}
-                    placeholder="Ej. Finca Moca"
+                    placeholder="Nombre de tu finca"
                     className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green"
                   />
                 </div>

@@ -125,7 +125,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               <div className="flex flex-col leading-tight min-w-0">
                 <span className="text-[11px] text-on-surface-variant">Buenos días,</span>
                 <span className="text-sm font-headline font-bold text-on-surface truncate">
-                  {session.farmName || 'Finca Moca'}
+                  {session.farmName || session.name}
                 </span>
               </div>
             </button>

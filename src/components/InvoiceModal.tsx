@@ -264,7 +264,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) =>
                   FACTURA A:
                 </span>
                 <span className="col-span-8 font-semibold text-neutral-900 truncate">
-                  {order.buyerName || 'Cliente Particular'}
+                  {order.buyerName || 'No indicado'}
                 </span>
               </div>
               <div className="grid grid-cols-12 p-1.5 sm:p-2">
@@ -272,7 +272,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) =>
                   TELÉFONO:
                 </span>
                 <span className="col-span-8 text-neutral-900 font-mono">
-                  {order.buyerPhone || '809-555-0000'}
+                  {order.buyerPhone || 'No indicado'}
                 </span>
               </div>
               <div className="grid grid-cols-12 p-1.5 sm:p-2">
@@ -280,7 +280,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) =>
                   DIRECCIÓN:
                 </span>
                 <span className="col-span-8 text-neutral-900">
-                  {order.buyerAddress || 'Dirección de entrega'}, {order.municipality || 'Municipio'}, {order.province || 'Provincia'}
+                  {[order.buyerAddress, order.municipality, order.province].filter(Boolean).join(', ') || 'No indicado'}
                 </span>
               </div>
             </div>

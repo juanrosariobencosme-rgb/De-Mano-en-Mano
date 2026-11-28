@@ -5,7 +5,6 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
-import { SEED_CHAT_THREADS, SEED_ORDERS, SEED_PRODUCERS, SEED_PRODUCTS } from './src/data/seedData.ts';
 import type { ChatMessage, ChatThread, Order, OrderStatus, OrderTracking, Product, ProductReview } from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -13,11 +12,18 @@ const __dirname = path.dirname(__filename);
 
 const DATA_DIR = path.resolve(__dirname, '.data');
 const STATE_FILE = path.join(DATA_DIR, 'realtime_state.json');
+const DEMO_PRODUCT_ID = /^(marisco|fruta|vegetal|tuber|grano|lacteo|huevos)-/i;
+const DEMO_ORDER_ID = /^DEMO-MM-/i;
+
+function isDemoProductId(id: string): boolean {
+  return DEMO_PRODUCT_ID.test(id);
+}
 
 export interface ProductStockEntry {
   stock: number;
   maxStock: number;
   paused?: boolean;
+  price: number;
   updatedAt: number;
 }
 
@@ -30,36 +36,12 @@ interface ServerState {
   reviewsByProductId: Record<string, ProductReview[]>;
 }
 
-function buildInitialStockMap(): Record<string, ProductStockEntry> {
-  const stockByProductId: Record<string, ProductStockEntry> = {};
-  const now = Date.now();
-  for (const product of SEED_PRODUCTS) {
-    stockByProductId[product.id] = {
-      stock: product.stock,
-      maxStock: product.maxStock,
-      paused: Boolean(product.paused),
-      updatedAt: now,
-    };
-  }
-  return stockByProductId;
-}
-
 function buildInitialState(): ServerState {
-  const trackingByOrderId: Record<string, OrderTracking> = {};
-  const orderStatusById: Record<string, OrderStatus> = {};
-
-  for (const order of SEED_ORDERS) {
-    orderStatusById[order.id] = order.status;
-    if (order.tracking) {
-      trackingByOrderId[order.id] = order.tracking;
-    }
-  }
-
   return {
-    threads: SEED_CHAT_THREADS,
-    trackingByOrderId,
-    orderStatusById,
-    stockByProductId: buildInitialStockMap(),
+    threads: [],
+    trackingByOrderId: {},
+    orderStatusById: {},
+    stockByProductId: {},
     customProducts: [],
     reviewsByProductId: {},
   };
@@ -72,39 +54,50 @@ function loadServerState(): ServerState {
       const raw = fs.readFileSync(STATE_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as Partial<ServerState>;
       return {
-        threads: [
-          ...(Array.isArray(parsed.threads) ? parsed.threads : []),
-          ...fallback.threads.filter(
-            (seedThread) =>
-              !parsed.threads?.some((thread) => thread.id === seedThread.id)
-          ),
-        ],
-        trackingByOrderId: {
-          ...fallback.trackingByOrderId,
-          ...(parsed.trackingByOrderId || {}),
-        },
-        orderStatusById: {
-          ...fallback.orderStatusById,
-          ...(parsed.orderStatusById || {}),
-        },
-        stockByProductId: {
-          ...fallback.stockByProductId,
-          ...(parsed.stockByProductId || {}),
-        },
-        customProducts: Array.isArray(parsed.customProducts) ? parsed.customProducts : [],
+        threads: Array.isArray(parsed.threads)
+          ? parsed.threads.filter(
+              (thread) =>
+                !thread.id.startsWith('demo-chat-') &&
+                !DEMO_ORDER_ID.test(thread.orderId || '') &&
+                !isDemoProductId(thread.productId || '')
+            )
+          : fallback.threads,
+        trackingByOrderId: Object.fromEntries(
+          Object.entries(parsed.trackingByOrderId || {}).filter(
+            ([orderId]) => !DEMO_ORDER_ID.test(orderId)
+          )
+        ),
+        orderStatusById: Object.fromEntries(
+          Object.entries(parsed.orderStatusById || {}).filter(
+            ([orderId]) => !DEMO_ORDER_ID.test(orderId)
+          )
+        ),
+        stockByProductId: Object.fromEntries(
+          Object.entries(parsed.stockByProductId || {}).filter(
+            ([productId]) => !isDemoProductId(productId)
+          )
+        ),
+        customProducts: Array.isArray(parsed.customProducts)
+          ? parsed.customProducts.filter((product) => !isDemoProductId(product.id))
+          : [],
         reviewsByProductId:
           parsed.reviewsByProductId && typeof parsed.reviewsByProductId === 'object'
-            ? parsed.reviewsByProductId
+            ? Object.fromEntries(
+                Object.entries(parsed.reviewsByProductId).filter(
+                  ([productId]) => !isDemoProductId(productId)
+                )
+              )
             : {},
       };
     }
   } catch {
-    // Fallback to initial seed state
+    // Start with an empty state when persisted data cannot be read.
   }
   return fallback;
 }
 
 let state: ServerState = loadServerState();
+persistState();
 
 function persistState() {
   try {
@@ -194,7 +187,8 @@ async function startServer() {
         const updatedEntry: ProductStockEntry = {
           stock: nextStock,
           maxStock: Math.max(entry.maxStock || 50, nextStock),
-          paused: nextStock > 0 ? false : entry.paused,
+          paused: entry.paused,
+          price: entry.price,
           updatedAt: now,
         };
         state.stockByProductId[id] = updatedEntry;
@@ -252,6 +246,7 @@ async function startServer() {
           type?: string;
           threadId?: string;
           message?: ChatMessage;
+          order?: Order;
           orderId?: string;
           tracking?: OrderTracking;
           status?: OrderStatus;
@@ -297,15 +292,6 @@ async function startServer() {
     });
   });
 
-  // Config endpoint for provisioned Google Maps key
-  app.get('/api/config', (_req, res) => {
-    const mapsApiKey =
-      process.env.VITE_GOOGLE_MAPS_API_KEY ||
-      process.env.GOOGLE_MAPS_API_KEY ||
-      '';
-    res.json({ mapsApiKey });
-  });
-
   // Live product stock & catalog sync endpoints
   app.get('/api/products', (_req, res) => {
     res.json({
@@ -329,6 +315,7 @@ async function startServer() {
       stock: Math.max(0, Number(product.stock) || 0),
       maxStock: Math.max(1, Number(product.maxStock) || Number(product.stock) || 50),
       paused: Boolean(product.paused),
+      price: product.price,
       updatedAt: Date.now(),
     };
     persistState();
@@ -342,11 +329,12 @@ async function startServer() {
 
   app.patch('/api/products/:productId/stock', (req, res) => {
     const { productId } = req.params;
-    const body = req.body as { stock?: number; paused?: boolean };
+    const body = req.body as { stock?: number; paused?: boolean; price?: number };
     const existing = state.stockByProductId[productId] || {
       stock: 0,
       maxStock: 50,
       paused: false,
+      price: 0,
       updatedAt: Date.now(),
     };
     const nextStock =
@@ -356,16 +344,22 @@ async function startServer() {
     const nextPaused =
       typeof body.paused === 'boolean'
         ? body.paused
-        : nextStock > 0
-        ? false
         : existing.paused;
+    const nextPrice =
+      typeof body.price === 'number' && Number.isFinite(body.price) && body.price > 0
+        ? body.price
+        : existing.price;
 
     state.stockByProductId[productId] = {
       stock: nextStock,
       maxStock: Math.max(existing.maxStock || 50, nextStock),
       paused: nextPaused,
+      price: nextPrice,
       updatedAt: Date.now(),
     };
+    state.customProducts = state.customProducts.map((product) =>
+      product.id === productId ? { ...product, price: nextPrice } : product
+    );
     persistState();
     broadcast({
       type: 'products:stock_sync',
@@ -415,6 +409,7 @@ async function startServer() {
       producerId?: string;
       producerName?: string;
       farmName?: string;
+      producerProvince?: string;
       buyerName?: string;
       buyerEmail?: string;
       buyerLocation?: string;
@@ -423,16 +418,16 @@ async function startServer() {
       orderId?: string;
     };
 
-    const producer =
-      SEED_PRODUCERS.find((p) => p.id === body.producerId) ||
-      SEED_PRODUCERS.find((p) =>
-        body.producerName ? p.name.toLowerCase().includes(body.producerName.toLowerCase()) : false
-      );
-    const resolvedProducerId = body.producerId || producer?.id || 'prod-ramon';
-    const resolvedProducerName = body.producerName || producer?.name || 'Productor verificado';
-    const resolvedFarmName = body.farmName || producer?.farmName || 'Finca Asociada';
+    const resolvedProducerId = String(body.producerId || '').trim();
+    const resolvedProducerName = String(body.producerName || '').trim();
+    const resolvedFarmName = String(body.farmName || resolvedProducerName).trim();
+    const buyerName = String(body.buyerName || '').trim();
+    const buyerEmailKey = String(body.buyerEmail || '').trim().toLowerCase();
+    if (!resolvedProducerId || !resolvedProducerName || !buyerName || !buyerEmailKey) {
+      res.status(400).json({ error: 'Faltan datos del comprador o productor' });
+      return;
+    }
 
-    const buyerEmailKey = (body.buyerEmail || 'maria@manoamano.do').toLowerCase();
     let existing = state.threads.find(
       (t) => t.producerId === resolvedProducerId && t.buyerEmail.toLowerCase() === buyerEmailKey
     );
@@ -449,13 +444,12 @@ async function startServer() {
         producerId: resolvedProducerId,
         producerName: resolvedProducerName,
         farmName: resolvedFarmName,
-        producerPhone: producer?.phone || '809-555-2410',
-        producerProvince: producer?.province || 'Espaillat',
-        producerAvatarUrl: producer?.avatarUrl,
-        producerInitials: producer?.initials || initials || 'PR',
-        buyerName: body.buyerName || 'María Rodríguez',
+        producerPhone: '',
+        producerProvince: body.producerProvince || '',
+        producerInitials: initials,
+        buyerName,
         buyerEmail: buyerEmailKey,
-        buyerLocation: body.buyerLocation || 'Santo Domingo de Guzmán, Distrito Nacional',
+        buyerLocation: body.buyerLocation || '',
         productId: body.productId,
         productName: body.productName,
         orderId: body.orderId,

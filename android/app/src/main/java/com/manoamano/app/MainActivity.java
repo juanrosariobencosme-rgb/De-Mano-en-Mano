@@ -1,4 +1,4 @@
-package do.manoamano.app;
+package com.manoamano.app;
 
 import com.getcapacitor.BridgeActivity;
 

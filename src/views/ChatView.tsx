@@ -11,6 +11,7 @@ import {
   Search,
   Send,
   Sprout,
+  Trash2,
 } from 'lucide-react';
 import { ChatThread, Order, UserSession } from '../types';
 
@@ -38,9 +39,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [draft, setDraft] = useState('');
   const [threadQuery, setThreadQuery] = useState('');
   const [mobileShowThread, setMobileShowThread] = useState<boolean>(Boolean(activeThreadId));
+  const [swipingThread, setSwipingThread] = useState<{
+    id: string;
+    offset: number;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const swipeStartRef = useRef<{ id: string; x: number; y: number } | null>(null);
   const skipClickRef = useRef<string | null>(null);
 
   const visibleThreads = useMemo(() => {
@@ -177,106 +182,147 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   ? thread.buyerLocation
                   : `${thread.farmName} · ${thread.producerProvince}`;
 
-                return (
-                  <button
-                    key={thread.id}
-                    type="button"
-                    onPointerDown={(event) => {
-                      if (event.button !== 0) return;
-                      swipeStartRef.current = { x: event.clientX, y: event.clientY };
-                      event.currentTarget.setPointerCapture(event.pointerId);
-                    }}
-                    onPointerUp={(event) => {
-                      const start = swipeStartRef.current;
-                      swipeStartRef.current = null;
-                      if (!start) return;
-                      const deltaX = event.clientX - start.x;
-                      const deltaY = event.clientY - start.y;
-                      if (
-                        deltaX >= 70 &&
-                        deltaX > Math.abs(deltaY) * 1.25
-                      ) {
-                        skipClickRef.current = thread.id;
-                        event.preventDefault();
-                        window.setTimeout(() => {
-                          if (skipClickRef.current === thread.id) {
-                            skipClickRef.current = null;
-                          }
-                        }, 0);
-                        if (selectedThread?.id === thread.id) {
-                          setMobileShowThread(false);
-                        }
-                        onDeleteThread(thread.id);
-                      }
-                    }}
-                    onPointerCancel={() => {
-                      swipeStartRef.current = null;
-                    }}
-                    onClick={() => {
-                      if (skipClickRef.current === thread.id) {
-                        skipClickRef.current = null;
-                        return;
-                      }
-                      onSelectThread(thread.id);
-                      setMobileShowThread(true);
-                    }}
-                    aria-label={`Conversación con ${counterpartName}. Desliza a la derecha para eliminarla`}
-                    className={`w-full touch-pan-y p-4 text-left flex items-start gap-3 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-light-green/40'
-                        : 'hover:bg-surface-container-low'
-                    }`}
-                  >
-                    {!isProducer && thread.producerAvatarUrl ? (
-                      <img
-                        src={thread.producerAvatarUrl}
-                        alt={counterpartName}
-                        referrerPolicy="no-referrer"
-                        className="w-11 h-11 rounded-full object-cover shrink-0"
-                      />
-                    ) : (
-                      <div className="w-11 h-11 rounded-full bg-forest-green text-pure-white font-headline font-bold text-xs flex items-center justify-center shrink-0">
-                        {isProducer
-                          ? thread.buyerName
-                              .split(' ')
-                              .map((w) => w[0])
-                              .slice(0, 2)
-                              .join('')
-                              .toUpperCase()
-                          : thread.producerInitials}
-                      </div>
-                    )}
+                const swipeOffset =
+                  swipingThread?.id === thread.id ? swipingThread.offset : 0;
 
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-sm font-headline font-bold text-on-surface truncate">
-                          {counterpartName}
-                        </p>
-                        {lastMsg && (
-                          <span className="text-[11px] text-on-surface-variant shrink-0 tabular-nums">
-                            {lastMsg.timestamp}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-leaf-green font-medium truncate">
-                        {counterpartSub}
-                      </p>
-                      <div className="flex items-center justify-between gap-2 mt-1">
-                        <p className="text-xs text-on-surface-variant truncate">
-                          {lastMsg
-                            ? lastMsg.text
-                            : thread.productName
-                            ? `Consulta sobre ${thread.productName}`
-                            : 'Toca para iniciar conversación'}
-                        </p>
-                        {thread.unreadCount > 0 && !isSelected && (
-                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-warm-orange text-pure-white text-[10px] font-bold flex items-center justify-center tabular-nums shrink-0">
-                            {thread.unreadCount}
-                          </span>
-                        )}
-                      </div>
+                return (
+                  <div
+                    key={thread.id}
+                    className="relative overflow-hidden"
+                  >
+                    <div
+                      aria-hidden="true"
+                      className={`absolute inset-0 flex items-center pl-5 bg-error text-pure-white transition-opacity ${
+                        swipeOffset > 0 ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    >
+                      <Trash2 className="w-5 h-5" />
                     </div>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (skipClickRef.current === thread.id) {
+                          skipClickRef.current = null;
+                          return;
+                        }
+                        onSelectThread(thread.id);
+                        setMobileShowThread(true);
+                      }}
+                      aria-label={`Conversación con ${counterpartName}. Desliza a la derecha para eliminarla`}
+                      className={`relative w-full touch-pan-y p-4 text-left flex items-start gap-3 transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-light-green/40'
+                          : 'bg-pure-white hover:bg-surface-container-low'
+                      }`}
+                      style={{
+                        transform: `translateX(${swipeOffset}px)`,
+                        transition:
+                          swipeStartRef.current?.id === thread.id
+                            ? 'none'
+                            : 'transform 180ms ease-out',
+                      }}
+                      onPointerDown={(event) => {
+                        if (event.button !== 0) return;
+                        swipeStartRef.current = {
+                          id: thread.id,
+                          x: event.clientX,
+                          y: event.clientY,
+                        };
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                      }}
+                      onPointerMove={(event) => {
+                        const start = swipeStartRef.current;
+                        if (!start || start.id !== thread.id) return;
+                        const deltaX = event.clientX - start.x;
+                        const deltaY = event.clientY - start.y;
+                        if (deltaX > 0 && deltaX > Math.abs(deltaY) * 1.25) {
+                          event.preventDefault();
+                          setSwipingThread({
+                            id: thread.id,
+                            offset: Math.min(deltaX, 88),
+                          });
+                        }
+                      }}
+                      onPointerUp={(event) => {
+                        const start = swipeStartRef.current;
+                        swipeStartRef.current = null;
+                        if (!start || start.id !== thread.id) return;
+                        const deltaX = event.clientX - start.x;
+                        const deltaY = event.clientY - start.y;
+                        setSwipingThread(null);
+                        if (
+                          deltaX >= 70 &&
+                          deltaX > Math.abs(deltaY) * 1.25
+                        ) {
+                          skipClickRef.current = thread.id;
+                          event.preventDefault();
+                          window.setTimeout(() => {
+                            if (skipClickRef.current === thread.id) {
+                              skipClickRef.current = null;
+                            }
+                          }, 0);
+                          if (selectedThread?.id === thread.id) {
+                            setMobileShowThread(false);
+                          }
+                          onDeleteThread(thread.id);
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        swipeStartRef.current = null;
+                        setSwipingThread(null);
+                      }}
+                    >
+                      {!isProducer && thread.producerAvatarUrl ? (
+                        <img
+                          src={thread.producerAvatarUrl}
+                          alt={counterpartName}
+                          referrerPolicy="no-referrer"
+                          className="w-11 h-11 rounded-full object-cover shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-full bg-forest-green text-pure-white font-headline font-bold text-xs flex items-center justify-center shrink-0">
+                          {isProducer
+                            ? thread.buyerName
+                                .split(' ')
+                                .map((w) => w[0])
+                                .slice(0, 2)
+                                .join('')
+                                .toUpperCase()
+                            : thread.producerInitials}
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-sm font-headline font-bold text-on-surface truncate">
+                            {counterpartName}
+                          </p>
+                          {lastMsg && (
+                            <span className="text-[11px] text-on-surface-variant shrink-0 tabular-nums">
+                              {lastMsg.timestamp}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-leaf-green font-medium truncate">
+                          {counterpartSub}
+                        </p>
+                        <div className="flex items-center justify-between gap-2 mt-1">
+                          <p className="text-xs text-on-surface-variant truncate">
+                            {lastMsg
+                              ? lastMsg.text
+                              : thread.productName
+                              ? `Consulta sobre ${thread.productName}`
+                              : 'Toca para iniciar conversación'}
+                          </p>
+                          {thread.unreadCount > 0 && !isSelected && (
+                            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-warm-orange text-pure-white text-[10px] font-bold flex items-center justify-center tabular-nums shrink-0">
+                              {thread.unreadCount}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  </div>
                 );
               })}
             </div>
