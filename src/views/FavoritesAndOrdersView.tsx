@@ -1,0 +1,1002 @@
+import React, { useMemo, useState } from 'react';
+import {
+  BadgeCheck,
+  Check,
+  ChevronRight,
+  Edit3,
+  FileText,
+  Heart,
+  LogOut,
+  Mail,
+  MapPin,
+  MessageCircle,
+  Navigation,
+  Package,
+  Phone,
+  Plus,
+  ReceiptText,
+  RotateCcw,
+  ShieldAlert,
+  Sprout,
+  TrendingUp,
+  Trash2,
+  Truck,
+  X,
+} from 'lucide-react';
+import { DR_PROVINCES, getMunicipalitiesByProvince } from '../data/dominicanLocations';
+import { DON_RAMON_IMAGE_URL } from '../data/seedData';
+import { AppView, Order, OrderStatus, Product, UserSession } from '../types';
+import { formatCurrency, formatCurrencyCompact } from '../utils/format';
+import { MediaCard } from '../components/MediaCard';
+
+/* -------------------- FAVORITES VIEW -------------------- */
+interface FavoritesViewProps {
+  products: Product[];
+  favorites: string[];
+  onToggleFavorite: (productId: string) => void;
+  onAddToCart: (productId: string) => void;
+  onSelectProduct: (productId: string) => void;
+  onExplore: () => void;
+}
+
+export const FavoritesView: React.FC<FavoritesViewProps> = ({
+  products,
+  favorites,
+  onToggleFavorite,
+  onAddToCart,
+  onSelectProduct,
+  onExplore,
+}) => {
+  const favProducts = products.filter((p) => favorites.includes(p.id));
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex items-baseline justify-between">
+        <h1 className="text-2xl font-headline font-bold text-on-surface">
+          Mis Favoritos
+        </h1>
+        <span className="text-xs font-semibold text-leaf-green tabular-nums">
+          {favProducts.length} guardados
+        </span>
+      </div>
+
+      {favProducts.length === 0 ? (
+        <div className="bg-surface-container-low rounded-2xl p-10 text-center flex flex-col items-center gap-3">
+          <div className="w-16 h-16 rounded-full bg-light-green text-leaf-green flex items-center justify-center">
+            <Heart className="w-8 h-8" />
+          </div>
+          <h2 className="text-base font-headline font-bold text-on-surface">
+            Todavía no tienes favoritos
+          </h2>
+          <p className="text-sm text-on-surface-variant max-w-sm">
+            Guarda tus cosechas preferidas tocando el corazón en cualquier producto del mercado.
+          </p>
+          <button
+            type="button"
+            onClick={onExplore}
+            className="mt-1 px-5 py-2.5 rounded-xl bg-primary text-pure-white text-sm font-semibold cursor-pointer"
+          >
+            Explorar catálogo
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+          {favProducts.map((product) => (
+            <article
+              key={product.id}
+              className="bg-pure-white rounded-2xl overflow-hidden shadow-[0_4px_12px_rgba(27,67,50,0.06)] flex flex-col justify-between"
+            >
+              <div className="relative aspect-[4/3]">
+                <button
+                  type="button"
+                  onClick={() => onSelectProduct(product.id)}
+                  className="w-full h-full block cursor-pointer"
+                >
+                  <MediaCard
+                    imageUrl={product.imageUrl}
+                    illustration={product.illustration}
+                    alt={product.name}
+                    className="w-full h-full"
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleFavorite(product.id)}
+                  aria-label="Quitar de favoritos"
+                  className="absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-pure-white/90 text-warm-orange flex items-center justify-center shadow-sm cursor-pointer"
+                >
+                  <Heart className="w-4 h-4 fill-warm-orange" />
+                </button>
+              </div>
+              <div className="p-3.5 flex flex-col gap-2">
+                <div>
+                  <p className="text-xs text-on-surface-variant truncate">
+                    {product.producerName} · {product.province}
+                  </p>
+                  <h3 className="text-sm font-headline font-bold text-on-surface truncate">
+                    {product.name}
+                  </h3>
+                </div>
+                <div className="flex items-center justify-between tabular-nums">
+                  <span className="text-sm font-headline font-bold text-leaf-green">
+                    {formatCurrency(product.price)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onAddToCart(product.id)}
+                    className="w-8 h-8 rounded-lg bg-leaf-green text-pure-white flex items-center justify-center hover:bg-primary cursor-pointer"
+                    aria-label="Agregar al carrito"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* -------------------- BUYER ORDERS VIEW -------------------- */
+interface BuyerOrdersViewProps {
+  orders: Order[];
+  onExplore: () => void;
+  onTrackOrder: (orderId: string) => void;
+  onChatOrder: (order: Order) => void;
+  onReorder: (order: Order) => void;
+  onDeleteOrder: (orderId: string) => void;
+  onViewInvoice?: (order: Order) => void;
+}
+
+const STATUS_DISPLAY: Record<OrderStatus, { label: string; tone: string }> = {
+  nuevo: { label: 'Confirmado', tone: 'bg-warm-orange/15 text-warm-orange' },
+  preparacion: { label: 'En preparación', tone: 'bg-light-green text-leaf-green' },
+  enviado: { label: 'En camino', tone: 'bg-secondary-fixed text-on-secondary-fixed' },
+  completado: { label: 'Entregado', tone: 'bg-surface-container-high text-on-surface' },
+};
+
+export const BuyerOrdersView: React.FC<BuyerOrdersViewProps> = ({
+  orders,
+  onExplore,
+  onTrackOrder,
+  onChatOrder,
+  onReorder,
+  onDeleteOrder,
+  onViewInvoice,
+}) => {
+  const [filter, setFilter] = useState<'todos' | 'activos' | 'completado'>('todos');
+
+  const filteredOrders = useMemo(() => {
+    if (filter === 'activos') return orders.filter((o) => o.status !== 'completado');
+    if (filter === 'completado') return orders.filter((o) => o.status === 'completado');
+    return orders;
+  }, [orders, filter]);
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-headline font-bold text-on-surface">
+            Mis Pedidos
+          </h1>
+          <p className="text-sm text-on-surface-variant">
+            Seguimiento en tiempo real de tus compras directas al campo
+          </p>
+        </div>
+
+        {orders.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {[
+              { id: 'todos' as const, label: `Todos (${orders.length})` },
+              {
+                id: 'activos' as const,
+                label: `En curso (${orders.filter((o) => o.status !== 'completado').length})`,
+              },
+              {
+                id: 'completado' as const,
+                label: `Entregados (${orders.filter((o) => o.status === 'completado').length})`,
+              },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer tabular-nums ${
+                  filter === tab.id
+                    ? 'bg-primary text-pure-white'
+                    : 'bg-surface-container-high text-on-surface-variant hover:bg-surface-variant'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {filteredOrders.length === 0 ? (
+        <div className="bg-surface-container-low rounded-2xl p-10 text-center flex flex-col items-center gap-3">
+          <Package className="w-10 h-10 text-leaf-green" />
+          <p className="text-base font-headline font-bold text-on-surface">
+            {orders.length === 0 ? 'Aún no has realizado pedidos' : 'No hay pedidos en esta categoría'}
+          </p>
+          <button
+            type="button"
+            onClick={orders.length === 0 ? onExplore : () => setFilter('todos')}
+            className="px-5 py-2.5 rounded-xl bg-primary text-pure-white text-sm font-semibold cursor-pointer"
+          >
+            {orders.length === 0 ? 'Explorar productos' : 'Ver todos los pedidos'}
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {filteredOrders.map((order) => {
+            const st = STATUS_DISPLAY[order.status];
+            return (
+              <article
+                key={order.id}
+                className="bg-pure-white rounded-2xl p-5 shadow-[0_4px_12px_rgba(27,67,50,0.06)] flex flex-col gap-3.5"
+              >
+                <div className="flex items-center justify-between pb-2.5 border-b border-surface-container">
+                  <div>
+                    <span className="font-mono text-sm font-bold text-primary">
+                      #{order.id}
+                    </span>
+                    <p className="text-xs text-on-surface-variant">
+                      {order.createdAtLabel}
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold ${st.tone}`}
+                  >
+                    {st.label}
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  {order.items.map((item, idx) => (
+                    <div
+                      key={`${order.id}-${idx}`}
+                      className="flex items-center justify-between text-sm"
+                    >
+                      <span className="text-on-surface truncate">
+                        {item.quantity} {item.unit} · {item.productName}
+                      </span>
+                      <span className="font-semibold text-on-surface tabular-nums shrink-0 ml-2">
+                        {formatCurrency(item.subtotal)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="pt-2.5 border-t border-surface-container flex items-center justify-between text-xs text-on-surface-variant">
+                  <span className="inline-flex items-center gap-1">
+                    <Truck className="w-3.5 h-3.5 text-leaf-green" />
+                    {order.tracking && order.tracking.etaMinutes > 0
+                      ? `Llega en ${order.tracking.etaMinutes} min · ${order.tracking.distanceKm} km`
+                      : order.estimatedDelivery}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {onViewInvoice && (
+                      <button
+                        type="button"
+                        onClick={() => onViewInvoice(order)}
+                        className="px-2.5 py-1 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        title="Ver y descargar factura oficial"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-forest-green" />
+                        <span>Factura</span>
+                      </button>
+                    )}
+                    <span className="text-base font-headline font-bold text-primary tabular-nums">
+                      {formatCurrency(order.total)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onChatOrder(order)}
+                    className="h-10 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 text-forest-green" />
+                    <span>Chatear</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onReorder(order)}
+                    className="h-10 rounded-xl bg-light-green/75 hover:bg-light-green text-forest-green text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Repetir</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onTrackOrder(order.id)}
+                    className="h-10 rounded-xl bg-forest-green hover:bg-primary text-pure-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Navigation className="w-3.5 h-3.5" />
+                    <span>
+                      {order.status === 'completado' ? 'Ruta' : 'Seguir'}
+                    </span>
+                  </button>
+                </div>
+                {order.status === 'completado' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm(`¿Eliminar el pedido #${order.id} de tu historial?`)) {
+                        onDeleteOrder(order.id);
+                      }
+                    }}
+                    className="h-9 rounded-xl border border-error/20 text-error hover:bg-error/5 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Eliminar pedido entregado</span>
+                  </button>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* -------------------- PROFILE VIEW -------------------- */
+interface ProfileViewProps {
+  session: UserSession;
+  products: Product[];
+  orders: Order[];
+  favoritesCount: number;
+  unreadMessagesCount: number;
+  onNavigate: (view: AppView) => void;
+  onSelectProduct: (productId: string) => void;
+  onUpdateProfile: (updates: Partial<UserSession>) => void;
+  onLogout: () => void;
+}
+
+function parseLocationString(loc: string): { province: string; municipality: string } {
+  const parts = loc.split(',').map((s) => s.trim());
+  if (parts.length >= 2) {
+    const maybeProv = parts[parts.length - 1];
+    const maybeMuni = parts.slice(0, -1).join(', ');
+    if (maybeProv === 'D.N.' || maybeProv === 'Distrito Nacional') {
+      return { province: 'Distrito Nacional', municipality: 'Santo Domingo de Guzmán' };
+    }
+    const matched = DR_PROVINCES.find((p) => p.name.toLowerCase() === maybeProv.toLowerCase());
+    if (matched) {
+      const muniMatch = matched.municipalities.find(
+        (m) => m.toLowerCase() === maybeMuni.toLowerCase()
+      );
+      return {
+        province: matched.name,
+        municipality: muniMatch || matched.municipalities[0],
+      };
+    }
+  }
+  const directMatch = DR_PROVINCES.find((p) =>
+    p.municipalities.some((m) => m.toLowerCase() === loc.trim().toLowerCase())
+  );
+  if (directMatch) {
+    return {
+      province: directMatch.name,
+      municipality:
+        directMatch.municipalities.find((m) => m.toLowerCase() === loc.trim().toLowerCase()) ||
+        directMatch.municipalities[0],
+    };
+  }
+  return { province: 'Distrito Nacional', municipality: 'Santo Domingo de Guzmán' };
+}
+
+export const ProfileView: React.FC<ProfileViewProps> = ({
+  session,
+  products,
+  orders,
+  favoritesCount,
+  unreadMessagesCount,
+  onNavigate,
+  onSelectProduct,
+  onUpdateProfile,
+  onLogout,
+}) => {
+  const isProducer = session.role === 'producer';
+  const parsed = parseLocationString(session.location);
+
+  const [isEditing, setIsEditing] = useState(false);
+  const [name, setName] = useState(session.name);
+  const [phone, setPhone] = useState(session.phone);
+  const [email, setEmail] = useState(session.email);
+  const [farmName, setFarmName] = useState(session.farmName || '');
+  const [province, setProvince] = useState(parsed.province);
+  const [municipality, setMunicipality] = useState(parsed.municipality);
+  const [hasFreight, setHasFreight] = useState<boolean>(session.hasFreight ?? false);
+  const [freightNote, setFreightNote] = useState(session.freightNote || '');
+
+  const availableMunicipalities = getMunicipalitiesByProvince(province);
+
+  const startEditing = () => {
+    const loc = parseLocationString(session.location);
+    setName(session.name);
+    setPhone(session.phone);
+    setEmail(session.email);
+    setFarmName(session.farmName || '');
+    setProvince(loc.province);
+    setMunicipality(loc.municipality);
+    setHasFreight(session.hasFreight ?? false);
+    setFreightNote(session.freightNote || '');
+    setIsEditing(true);
+  };
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    const formattedLocation = municipality ? `${municipality}, ${province}` : province;
+    if (isProducer) {
+      onUpdateProfile({
+        name: name.trim() || session.name,
+        phone: phone.trim() || session.phone,
+        email: email.trim() || session.email,
+        farmName: farmName.trim() || undefined,
+        location: formattedLocation,
+        hasFreight,
+        freightNote: hasFreight
+          ? freightNote.trim() || `Flete propio disponible desde ${province}`
+          : 'Sin servicio de flete propio (retiro en finca)',
+      });
+    } else {
+      onUpdateProfile({
+        name: name.trim() || session.name,
+        phone: phone.trim() || session.phone,
+        email: email.trim() || session.email,
+        location: formattedLocation,
+      });
+    }
+    setIsEditing(false);
+  };
+
+  const topSellingProducts = useMemo(() => {
+    if (!isProducer) return [];
+    const farmKey = (session.farmName || '').trim().toLowerCase();
+    const nameKey = session.name.trim().toLowerCase();
+
+    const orderQtyMap = new Map<string, number>();
+    orders.forEach((o) => {
+      o.items.forEach((it) => {
+        orderQtyMap.set(it.productId, (orderQtyMap.get(it.productId) || 0) + it.quantity);
+      });
+    });
+
+    const matched = products.filter((p) => {
+      if (farmKey && p.farmName.toLowerCase() === farmKey) return true;
+      if (nameKey && p.producerName.toLowerCase().includes(nameKey.split(' ')[0])) return true;
+      return false;
+    });
+
+    return matched
+      .map((p) => {
+        const totalSold = (p.soldCount || 0) + (orderQtyMap.get(p.id) || 0);
+        return { product: p, totalSold };
+      })
+      .sort((a, b) => b.totalSold - a.totalSold)
+      .slice(0, 4);
+  }, [isProducer, products, orders, session.farmName, session.name]);
+
+  const isProducerPhoto =
+    isProducer &&
+    (session.name.toLowerCase().includes('ramón') ||
+      session.farmName?.toLowerCase() === 'finca moca');
+
+  return (
+    <div className="flex flex-col gap-4 max-w-3xl w-full mx-auto">
+      {/* Cabecera de Perfil */}
+      <section className="bg-pure-white rounded-2xl p-4 sm:p-5 shadow-[0_4px_12px_rgba(27,67,50,0.06)] flex flex-col gap-4 overflow-hidden">
+        <div className="flex items-center gap-3.5 min-w-0">
+          {isProducerPhoto ? (
+            <img
+              src={DON_RAMON_IMAGE_URL}
+              alt={session.name}
+              referrerPolicy="no-referrer"
+              className="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover shadow-sm shrink-0"
+            />
+          ) : (
+            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-forest-green text-pure-white flex items-center justify-center font-headline font-bold text-lg sm:text-xl shrink-0">
+              {session.name
+                .split(' ')
+                .map((w) => w[0])
+                .slice(0, 2)
+                .join('')
+                .toUpperCase()}
+            </div>
+          )}
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h1 className="text-lg sm:text-xl font-headline font-bold text-on-surface truncate">
+                {session.name}
+              </h1>
+              <BadgeCheck className="w-4 h-4 sm:w-5 sm:h-5 text-leaf-green shrink-0" />
+            </div>
+            <p className="text-xs sm:text-sm text-on-surface-variant truncate mt-0.5">
+              {isProducer && session.farmName ? `${session.farmName} · ` : ''}
+              {session.location}
+            </p>
+            <p className="text-xs text-leaf-green font-medium mt-1 truncate">
+              {isProducer ? (
+                <>
+                  Productor verificado
+                  <span aria-hidden="true"> · </span>
+                  {session.hasFreight ? 'Con flete propio' : 'Sin flete'}
+                </>
+              ) : (
+                'Comprador verificado en Mano a Mano'
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5 pt-3 border-t border-surface-container">
+          {!isEditing && (
+            <button
+              type="button"
+              onClick={startEditing}
+              className="h-10 px-3.5 rounded-xl bg-light-green/75 hover:bg-light-green text-forest-green text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5 shrink-0" />
+              <span>Editar perfil</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onNavigate('claims')}
+            className="h-10 px-3.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-xs font-semibold text-on-surface inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-warm-orange" />
+            <span>Reclamaciones</span>
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            className={`h-10 px-3.5 rounded-xl bg-error-container/60 hover:bg-error-container text-xs font-semibold text-error inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+              isEditing ? '' : 'col-span-2 sm:col-span-1'
+            }`}
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>Cerrar sesión</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Datos Personales (Comprador) o Datos Personales y de la Finca (Productor) */}
+      <section className="bg-pure-white rounded-2xl p-5 md:p-6 shadow-[0_4px_12px_rgba(27,67,50,0.06)]">
+        <div className="flex items-center justify-between pb-3 mb-4 border-b border-surface-container">
+          <div>
+            <h2 className="text-base font-headline font-bold text-on-surface">
+              {isProducer ? 'Datos personales y de la finca' : 'Datos personales'}
+            </h2>
+            <p className="text-xs text-on-surface-variant">
+              {isProducer
+                ? 'Información de contacto, ubicación y disponibilidad de transporte'
+                : 'Información de contacto y dirección principal de entrega'}
+            </p>
+          </div>
+        </div>
+
+        {isEditing ? (
+          <form onSubmit={handleSave} className="flex flex-col gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-semibold text-on-surface">
+                  Nombre completo
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-semibold text-on-surface">
+                  Número de teléfono
+                </label>
+                <input
+                  type="tel"
+                  required
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="809-555-0000"
+                  className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green tabular-nums"
+                />
+              </div>
+
+              <div className={`flex flex-col gap-1 ${isProducer ? '' : 'sm:col-span-2'}`}>
+                <label className="text-xs font-semibold text-on-surface">
+                  Correo electrónico
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green"
+                />
+              </div>
+
+              {isProducer && (
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs font-semibold text-on-surface">
+                    Finca o parcela
+                  </label>
+                  <input
+                    type="text"
+                    value={farmName}
+                    onChange={(e) => setFarmName(e.target.value)}
+                    placeholder="Ej. Finca Moca"
+                    className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green"
+                  />
+                </div>
+              )}
+
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-semibold text-on-surface">
+                  Provincia
+                </label>
+                <select
+                  value={province}
+                  onChange={(e) => {
+                    const nextProv = e.target.value;
+                    setProvince(nextProv);
+                    const list = getMunicipalitiesByProvince(nextProv);
+                    setMunicipality(list[0] || '');
+                  }}
+                  className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green"
+                >
+                  {DR_PROVINCES.map((prov) => (
+                    <option key={prov.name} value={prov.name}>
+                      {prov.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-semibold text-on-surface">
+                  Municipio / Subprovincia
+                </label>
+                <select
+                  value={municipality}
+                  onChange={(e) => setMunicipality(e.target.value)}
+                  className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green"
+                >
+                  {availableMunicipalities.map((muni) => (
+                    <option key={muni} value={muni}>
+                      {muni}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {isProducer && (
+              <div className="pt-2 border-t border-surface-container flex flex-col gap-2.5">
+                <label className="text-xs font-semibold text-on-surface">
+                  ¿Tiene flete propio para entregas?
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setHasFreight(true)}
+                    className={`h-11 rounded-xl border-2 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                      hasFreight
+                        ? 'border-forest-green bg-light-green/45 text-forest-green'
+                        : 'border-outline-variant/40 bg-surface-container-low text-on-surface-variant'
+                    }`}
+                  >
+                    <Truck className="w-4 h-4" />
+                    <span>Sí, tengo flete</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHasFreight(false)}
+                    className={`h-11 rounded-xl border-2 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                      !hasFreight
+                        ? 'border-forest-green bg-surface-container text-on-surface'
+                        : 'border-outline-variant/40 bg-surface-container-low text-on-surface-variant'
+                    }`}
+                  >
+                    <span>No tengo flete</span>
+                  </button>
+                </div>
+                {hasFreight && (
+                  <input
+                    type="text"
+                    value={freightNote}
+                    onChange={(e) => setFreightNote(e.target.value)}
+                    placeholder="Ej. Camión refrigerado hacia el Cibao y Santo Domingo"
+                    className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green"
+                  />
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsEditing(false)}
+                className="px-4 py-2.5 rounded-xl bg-surface-container text-on-surface text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Cancelar</span>
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2.5 rounded-xl bg-forest-green text-pure-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-primary transition-colors cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Guardar cambios</span>
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="flex items-start gap-3 min-w-0 bg-surface-container-low/60 rounded-xl p-3">
+                <BadgeCheck className="w-4 h-4 text-leaf-green mt-0.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <dt className="text-xs text-on-surface-variant">Nombre completo</dt>
+                  <dd className="text-sm font-semibold text-on-surface mt-0.5 break-words">
+                    {session.name}
+                  </dd>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3 min-w-0 bg-surface-container-low/60 rounded-xl p-3">
+                <Phone className="w-4 h-4 text-leaf-green mt-0.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <dt className="text-xs text-on-surface-variant">Número de teléfono</dt>
+                  <dd className="text-sm font-semibold text-on-surface mt-0.5 tabular-nums break-words">
+                    {session.phone}
+                  </dd>
+                </div>
+              </div>
+
+              {isProducer && (
+                <div className="flex items-start gap-3 min-w-0 bg-surface-container-low/60 rounded-xl p-3">
+                  <Sprout className="w-4 h-4 text-leaf-green mt-0.5 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <dt className="text-xs text-on-surface-variant">Finca o parcela</dt>
+                    <dd className="text-sm font-semibold text-on-surface mt-0.5 break-words">
+                      {session.farmName || 'No registrada'}
+                    </dd>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-start gap-3 min-w-0 bg-surface-container-low/60 rounded-xl p-3">
+                <MapPin className="w-4 h-4 text-leaf-green mt-0.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <dt className="text-xs text-on-surface-variant">Provincia y municipio</dt>
+                  <dd className="text-sm font-semibold text-on-surface mt-0.5 break-words">
+                    {session.location}
+                  </dd>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3 min-w-0 bg-surface-container-low/60 rounded-xl p-3 sm:col-span-2">
+                <Mail className="w-4 h-4 text-leaf-green mt-0.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <dt className="text-xs text-on-surface-variant">Correo electrónico</dt>
+                  <dd className="text-sm font-semibold text-on-surface mt-0.5 break-all">
+                    {session.email}
+                  </dd>
+                </div>
+              </div>
+            </dl>
+
+            {isProducer && (
+              <div
+                className={`rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  session.hasFreight
+                    ? 'bg-light-green/40 border border-leaf-green/25'
+                    : 'bg-surface-container-low border border-outline-variant/30'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      session.hasFreight
+                        ? 'bg-forest-green text-pure-white'
+                        : 'bg-surface-container text-on-surface-variant'
+                    }`}
+                  >
+                    <Truck className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <p className="text-xs text-on-surface-variant">Servicio de flete</p>
+                    <p className="text-sm font-headline font-bold text-on-surface">
+                      {session.hasFreight ? 'Sí tiene flete propio' : 'No tiene flete'}
+                    </p>
+                    <p className="text-xs text-on-surface-variant mt-0.5">
+                      {session.hasFreight
+                        ? session.freightNote || 'Disponible para envíos directos desde la finca'
+                        : 'Los compradores retiran en la finca o coordinan transporte aparte'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={startEditing}
+                  className="text-xs font-semibold text-forest-green hover:underline self-start sm:self-center cursor-pointer shrink-0"
+                >
+                  Actualizar flete
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Buyer Quick Access Summary vs Producer Top-Selling Products */}
+      {isProducer ? (
+        <section className="bg-pure-white rounded-2xl p-5 md:p-6 shadow-[0_4px_12px_rgba(27,67,50,0.06)]">
+          <div className="flex items-center justify-between pb-3 mb-4 border-b border-surface-container">
+            <div>
+              <h2 className="text-base font-headline font-bold text-on-surface flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-leaf-green" />
+                <span>Productos que más vende</span>
+              </h2>
+              <p className="text-xs text-on-surface-variant mt-0.5">
+                {session.farmName
+                  ? `Cosechas con mayor demanda de ${session.farmName}`
+                  : 'Cosechas destacadas asociadas a tu perfil'}
+              </p>
+            </div>
+            {topSellingProducts.length > 0 && (
+              <span className="text-xs font-semibold text-leaf-green tabular-nums">
+                Top {topSellingProducts.length}
+              </span>
+            )}
+          </div>
+
+          {topSellingProducts.length === 0 ? (
+            <div className="bg-surface-container-low rounded-xl p-6 text-center flex flex-col items-center gap-2.5">
+              <Sprout className="w-8 h-8 text-leaf-green" />
+              <p className="text-sm font-headline font-bold text-on-surface">
+                Aún no tienes cosechas registradas en venta
+              </p>
+              <p className="text-xs text-on-surface-variant max-w-sm">
+                Cuando publiques productos desde tu finca, aquí aparecerán los que mayor volumen de ventas acumulan.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('producer-publish')}
+                className="mt-1 px-4 py-2 rounded-xl bg-primary text-pure-white text-xs font-semibold cursor-pointer"
+              >
+                Publicar mi primera cosecha
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {topSellingProducts.map(({ product, totalSold }, index) => (
+                <button
+                  key={product.id}
+                  type="button"
+                  onClick={() => onSelectProduct(product.id)}
+                  className="flex items-center gap-3.5 p-3 rounded-xl bg-surface-container-low hover:bg-light-green/40 transition-colors text-left cursor-pointer"
+                >
+                  <div className="w-16 h-16 rounded-xl overflow-hidden shrink-0">
+                    <MediaCard
+                      imageUrl={product.imageUrl}
+                      illustration={product.illustration}
+                      alt={product.name}
+                      className="w-full h-full"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-leaf-green tabular-nums">
+                        #{index + 1} · {product.category}
+                      </span>
+                      <span className="text-xs font-bold text-primary tabular-nums">
+                        {formatCurrencyCompact(product.price)} /{' '}
+                        {product.unit === 'libra' ? 'lb' : product.unit}
+                      </span>
+                    </div>
+                    <p className="text-sm font-headline font-bold text-on-surface truncate mt-0.5">
+                      {product.name}
+                    </p>
+                    <p className="text-xs text-on-surface-variant mt-0.5 tabular-nums">
+                      {totalSold} {product.unit} vendidas · {product.stock} disp.
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : (
+        <section className="bg-pure-white rounded-2xl p-4 sm:p-5 shadow-[0_4px_12px_rgba(27,67,50,0.06)] overflow-hidden">
+          <div className="pb-3 mb-3 border-b border-surface-container">
+            <h2 className="text-base font-headline font-bold text-on-surface">
+              Actividad como comprador
+            </h2>
+            <p className="text-xs text-on-surface-variant mt-0.5">
+              Accesos rápidos a tus pedidos, mensajes y favoritos
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              onClick={() => onNavigate('buyer-orders')}
+              className="w-full p-3.5 rounded-xl bg-surface-container-low hover:bg-light-green/40 transition-colors text-left flex items-center justify-between gap-3 min-w-0 cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-forest-green text-pure-white flex items-center justify-center shrink-0">
+                  <ReceiptText className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-headline font-bold text-on-surface truncate">
+                    Mis pedidos
+                  </p>
+                  <p className="text-xs text-on-surface-variant tabular-nums truncate">
+                    {orders.length} {orders.length === 1 ? 'pedido activo' : 'pedidos'}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-on-surface-variant shrink-0 sm:hidden" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('chat')}
+              className="w-full p-3.5 rounded-xl bg-surface-container-low hover:bg-light-green/40 transition-colors text-left flex items-center justify-between gap-3 min-w-0 cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-light-green text-forest-green flex items-center justify-center shrink-0">
+                  <MessageCircle className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-headline font-bold text-on-surface truncate">
+                    Mensajes
+                  </p>
+                  <p className="text-xs text-on-surface-variant tabular-nums truncate">
+                    {unreadMessagesCount > 0 ? `${unreadMessagesCount} nuevos` : 'Chat directo'}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-on-surface-variant shrink-0 sm:hidden" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('favorites')}
+              className="w-full p-3.5 rounded-xl bg-surface-container-low hover:bg-light-green/40 transition-colors text-left flex items-center justify-between gap-3 min-w-0 cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-warm-orange/15 text-warm-orange flex items-center justify-center shrink-0">
+                  <Heart className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-headline font-bold text-on-surface truncate">
+                    Favoritos
+                  </p>
+                  <p className="text-xs text-on-surface-variant tabular-nums truncate">
+                    {favoritesCount} {favoritesCount === 1 ? 'guardado' : 'guardados'}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-on-surface-variant shrink-0 sm:hidden" />
+            </button>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+};
+
