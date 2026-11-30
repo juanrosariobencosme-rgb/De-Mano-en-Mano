@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BadgeCheck,
   BellRing,
+  Camera,
   Check,
   ChevronRight,
   Edit3,
@@ -26,7 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { DR_PROVINCES, getMunicipalitiesByProvince } from '../data/dominicanLocations';
-import { AppView, Order, OrderItem, OrderStatus, Product, UserSession } from '../types';
+import { AppView, Driver, Order, OrderItem, OrderStatus, Product, UserSession } from '../types';
 import { formatCurrency, formatCurrencyCompact } from '../utils/format';
 import { isProductAvailableForPurchase } from '../utils/productAvailability';
 import { MediaCard } from '../components/MediaCard';
@@ -671,6 +672,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [municipality, setMunicipality] = useState(parsed.municipality);
   const [hasFreight, setHasFreight] = useState<boolean>(session.hasFreight ?? false);
   const [freightNote, setFreightNote] = useState(session.freightNote || '');
+  const [drivers, setDrivers] = useState<Driver[]>(session.drivers || []);
+  const [avatarError, setAvatarError] = useState('');
+  const [bankName, setBankName] = useState(session.transferAccount?.bankName || '');
+  const [bankAccountType, setBankAccountType] = useState<'ahorro' | 'corriente'>(
+    session.transferAccount?.accountType || 'ahorro'
+  );
+  const [bankAccountHolder, setBankAccountHolder] = useState(
+    session.transferAccount?.accountHolder || ''
+  );
+  const [bankAccountNumber, setBankAccountNumber] = useState(
+    session.transferAccount?.accountNumber || ''
+  );
+  const [bankFieldsOpen, setBankFieldsOpen] = useState(false);
+  const [profileError, setProfileError] = useState('');
+
+  useEffect(() => {
+    if (isEditing) return;
+    setBankName(session.transferAccount?.bankName || '');
+    setBankAccountType(session.transferAccount?.accountType || 'ahorro');
+    setBankAccountHolder(session.transferAccount?.accountHolder || '');
+    setBankAccountNumber(session.transferAccount?.accountNumber || '');
+  }, [isEditing, session.transferAccount]);
 
   const availableMunicipalities = getMunicipalitiesByProvince(province);
 
@@ -684,12 +707,70 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setMunicipality(loc.municipality);
     setHasFreight(session.hasFreight ?? false);
     setFreightNote(session.freightNote || '');
+    setDrivers(session.drivers || []);
+    setBankName(session.transferAccount?.bankName || '');
+    setBankAccountType(session.transferAccount?.accountType || 'ahorro');
+    setBankAccountHolder(session.transferAccount?.accountHolder || '');
+    setBankAccountNumber(session.transferAccount?.accountNumber || '');
+    setBankFieldsOpen(false);
+    setProfileError('');
     setIsEditing(true);
+  };
+
+  const handleAvatarChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) {
+      setAvatarError('Elige una imagen de hasta 8 MB.');
+      event.target.value = '';
+      return;
+    }
+    setAvatarError('');
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        const image = new Image();
+        image.onload = () => {
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, 320 / Math.max(image.width, image.height));
+          canvas.width = Math.max(1, Math.round(image.width * scale));
+          canvas.height = Math.max(1, Math.round(image.height * scale));
+          const context = canvas.getContext('2d');
+          if (!context) {
+            setAvatarError('No se pudo procesar la imagen. Intenta con otra.');
+            return;
+          }
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          onUpdateProfile({ avatarUrl: canvas.toDataURL('image/jpeg', 0.8) });
+        };
+        image.onerror = () => setAvatarError('No se pudo abrir la imagen. Intenta con otra.');
+        image.src = reader.result;
+      }
+    };
+    reader.onerror = () => {
+      setAvatarError('No se pudo leer la imagen. Intenta de nuevo.');
+      event.target.value = '';
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const formattedLocation = municipality ? `${municipality}, ${province}` : province;
+    const hasBankDetails = [
+      bankName,
+      bankAccountHolder,
+      bankAccountNumber,
+    ].some((value) => value.trim());
+    if (
+      isProducer &&
+      hasBankDetails &&
+      (!bankName.trim() || !bankAccountHolder.trim() || !bankAccountNumber.trim())
+    ) {
+      setProfileError('Completa el banco, titular y número de cuenta, o deja todos esos campos vacíos.');
+      return;
+    }
+    setProfileError('');
     if (isProducer) {
       onUpdateProfile({
         name: name.trim() || session.name,
@@ -698,6 +779,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         farmName: farmName.trim() || undefined,
         location: formattedLocation,
         hasFreight,
+        drivers,
+        transferAccount: hasBankDetails
+          ? {
+              bankName: bankName.trim(),
+              accountType: bankAccountType,
+              accountHolder: bankAccountHolder.trim(),
+              accountNumber: bankAccountNumber.trim(),
+            }
+          : undefined,
         freightNote: hasFreight
           ? freightNote.trim() || `Flete propio disponible desde ${province}`
           : 'Sin servicio de flete propio (retiro en finca)',
@@ -745,14 +835,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* Cabecera de Perfil */}
       <section className="bg-pure-white rounded-2xl p-4 sm:p-5 shadow-[0_4px_12px_rgba(27,67,50,0.06)] flex flex-col gap-4 overflow-hidden">
         <div className="flex items-center gap-3.5 min-w-0">
-          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-forest-green text-pure-white flex items-center justify-center font-headline font-bold text-lg sm:text-xl shrink-0">
-            {session.name
-              .split(' ')
-              .map((w) => w[0])
-              .slice(0, 2)
-              .join('')
-              .toUpperCase()}
-          </div>
+          <label className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-forest-green text-pure-white flex items-center justify-center font-headline font-bold text-lg sm:text-xl shrink-0 overflow-hidden cursor-pointer ring-2 ring-light-green focus-within:ring-4 focus-within:ring-leaf-green">
+            {session.avatarUrl ? (
+              <img src={session.avatarUrl} alt={`Perfil de ${session.name}`} className="w-full h-full object-cover" />
+            ) : (
+              session.name.split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase()
+            )}
+            <span className="absolute bottom-0 right-0 h-7 w-7 rounded-full border-2 border-pure-white bg-forest-green flex items-center justify-center">
+              <Camera className="w-5 h-5" />
+            </span>
+            <input type="file" accept="image/*" onChange={handleAvatarChange} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" aria-label="Toca para cambiar imagen de perfil" />
+          </label>
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -778,6 +871,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </p>
           </div>
         </div>
+        <p className="text-xs text-on-surface-variant -mt-2">
+          Toca la foto de perfil para cambiarla.
+        </p>
+        {avatarError && <p role="alert" className="text-xs text-error">{avatarError}</p>}
 
         <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5 pt-3 border-t border-surface-container">
           {!isEditing && (
@@ -832,6 +929,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
         {isEditing ? (
           <form onSubmit={handleSave} className="flex flex-col gap-4">
+            {profileError && (
+              <p role="alert" className="rounded-xl bg-error-container px-3 py-2 text-xs text-error">
+                {profileError}
+              </p>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div className="flex flex-col gap-1">
                 <label className="text-xs font-semibold text-on-surface">
@@ -967,7 +1069,127 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green"
                   />
                 )}
-              </div>
+                {hasFreight && (
+                  <div className="pt-3 border-t border-surface-container flex flex-col gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-on-surface">Conductores de la finca</p>
+                      <p className="text-xs text-on-surface-variant">Registra sus datos para que los clientes puedan contactarlos.</p>
+                    </div>
+                    {drivers.map((driver, index) => (
+                      <div key={driver.id} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-2">
+                        <input
+                          type="text"
+                          required
+                          value={driver.name}
+                          onChange={(event) => setDrivers((current) => current.map((item) => item.id === driver.id ? { ...item, name: event.target.value } : item))}
+                          placeholder="Nombre del conductor"
+                          aria-label={`Nombre del conductor ${index + 1}`}
+                          className="h-10 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40"
+                        />
+                        <input
+                          type="tel"
+                          required
+                          value={driver.phone}
+                          onChange={(event) => setDrivers((current) => current.map((item) => item.id === driver.id ? { ...item, phone: event.target.value } : item))}
+                          placeholder="Teléfono"
+                          aria-label={`Teléfono del conductor ${index + 1}`}
+                          className="h-10 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40"
+                        />
+                        <input
+                          type="text"
+                          value={driver.vehicle || ''}
+                          onChange={(event) => setDrivers((current) => current.map((item) => item.id === driver.id ? { ...item, vehicle: event.target.value } : item))}
+                          placeholder="Vehículo (opcional)"
+                          aria-label={`Vehículo del conductor ${index + 1}`}
+                          className="h-10 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setDrivers((current) => current.filter((item) => item.id !== driver.id))}
+                          aria-label={`Quitar conductor ${driver.name || index + 1}`}
+                          className="h-10 w-10 rounded-xl bg-error-container/60 text-error flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setDrivers((current) => [...current, { id: crypto.randomUUID(), name: '', phone: '', vehicle: '' }])}
+                      className="self-start px-3 py-2 rounded-xl bg-light-green text-forest-green text-xs font-semibold cursor-pointer"
+                    >
+                      Agregar conductor
+                    </button>
+                  </div>
+                )}
+                  <div className="pt-3 border-t border-surface-container">
+                    <button
+                      type="button"
+                      aria-expanded={bankFieldsOpen}
+                      aria-controls="transfer-account-fields"
+                      onClick={() => setBankFieldsOpen((open) => !open)}
+                      className="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
+                    >
+                      <span>
+                        <span className="block text-xs font-semibold text-on-surface">
+                          Cuenta para transferencias
+                        </span>
+                        <span className="block mt-1 text-xs text-on-surface-variant">
+                          {session.transferAccount ? 'Cuenta configurada' : 'Opcional · agregar datos bancarios'}
+                        </span>
+                      </span>
+                      <ChevronRight
+                        className={`w-4 h-4 text-on-surface-variant transition-transform ${bankFieldsOpen ? 'rotate-90' : ''}`}
+                      />
+                    </button>
+                    {bankFieldsOpen && (
+                      <div id="transfer-account-fields" className="mt-3 flex flex-col gap-2.5">
+                        <p className="text-xs text-on-surface-variant">
+                          Estos datos solo se mostrarán al comprador durante el checkout si elige transferencia; no aparecen en tu perfil público.
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <input
+                            type="text"
+                            value={bankName}
+                            onChange={(event) => setBankName(event.target.value)}
+                            placeholder="Nombre del banco"
+                            aria-label="Banco de la cuenta para transferencias"
+                            className="h-10 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40"
+                          />
+                          <select
+                            value={bankAccountType}
+                            onChange={(event) => setBankAccountType(event.target.value as 'ahorro' | 'corriente')}
+                            aria-label="Tipo de cuenta bancaria"
+                            className="h-10 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40"
+                          >
+                            <option value="ahorro">Cuenta de ahorros</option>
+                            <option value="corriente">Cuenta corriente</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={bankAccountHolder}
+                            onChange={(event) => setBankAccountHolder(event.target.value)}
+                            placeholder="Titular de la cuenta"
+                            aria-label="Titular de la cuenta bancaria"
+                            autoComplete="off"
+                            className="h-10 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40"
+                          />
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={32}
+                            value={bankAccountNumber}
+                            onChange={(event) => setBankAccountNumber(event.target.value)}
+                            placeholder="Número de cuenta"
+                            aria-label="Número de cuenta para transferencias"
+                            autoComplete="off"
+                            className="h-10 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
             )}
 
             <div className="flex items-center justify-end gap-3 pt-2">

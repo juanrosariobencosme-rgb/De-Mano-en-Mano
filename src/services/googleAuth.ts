@@ -12,7 +12,7 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { firebaseAuth, firebaseDb } from './firebase';
-import { UserSession } from '../types';
+import { Driver, ProducerTransferAccount, UserSession } from '../types';
 
 function profileRef(uid: string) {
   return doc(firebaseDb, 'users', uid);
@@ -28,6 +28,29 @@ function toUserSession(data: Record<string, unknown>, user: User): UserSession {
     throw new Error('El perfil de Google está incompleto. Completa tus datos para continuar.');
   }
 
+  const drivers: Driver[] = Array.isArray(data.drivers)
+    ? data.drivers.filter((entry): entry is Driver => {
+        if (!entry || typeof entry !== 'object') return false;
+        const driver = entry as Record<string, unknown>;
+        return typeof driver.id === 'string' &&
+          typeof driver.name === 'string' &&
+          typeof driver.phone === 'string' &&
+          (driver.vehicle === undefined || typeof driver.vehicle === 'string');
+      })
+    : [];
+  const transferAccountData = data.transferAccount;
+  const transferAccount: ProducerTransferAccount | undefined =
+    transferAccountData &&
+    typeof transferAccountData === 'object' &&
+    !Array.isArray(transferAccountData) &&
+    typeof (transferAccountData as Record<string, unknown>).bankName === 'string' &&
+    typeof (transferAccountData as Record<string, unknown>).accountHolder === 'string' &&
+    typeof (transferAccountData as Record<string, unknown>).accountNumber === 'string' &&
+    ((transferAccountData as Record<string, unknown>).accountType === 'ahorro' ||
+      (transferAccountData as Record<string, unknown>).accountType === 'corriente')
+      ? transferAccountData as ProducerTransferAccount
+      : undefined;
+
   return {
     isAuthenticated: true,
     role: data.role,
@@ -36,11 +59,14 @@ function toUserSession(data: Record<string, unknown>, user: User): UserSession {
     email: user.email || (typeof data.email === 'string' ? data.email : ''),
     phone: typeof data.phone === 'string' ? data.phone : '',
     location,
+    avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : undefined,
+    transferAccount: data.role === 'producer' ? transferAccount : undefined,
     ...(data.role === 'producer'
       ? {
           farmName: typeof data.farmName === 'string' ? data.farmName : '',
           hasFreight: data.hasFreight === true,
           freightNote: typeof data.freightNote === 'string' ? data.freightNote : undefined,
+          drivers,
         }
       : {}),
   };

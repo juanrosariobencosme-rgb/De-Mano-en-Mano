@@ -12,6 +12,7 @@ import {
 import { Producer, Product } from '../types';
 import { formatCurrencyCompact } from '../utils/format';
 import { MediaCard } from './MediaCard';
+import { WhatsAppIcon } from './WhatsAppIcon';
 
 interface ProducerProfileModalProps {
   producer: Producer | null;
@@ -35,6 +36,10 @@ export const ProducerProfileModal: React.FC<ProducerProfileModalProps> = ({
     .sort((a, b) => (b.soldCount || 0) - (a.soldCount || 0));
 
   const topSelling = producerProducts.slice(0, 3);
+  const whatsappNumber = producer.phone.replace(/\D/g, '');
+  const whatsappHref = whatsappNumber
+    ? `https://wa.me/${whatsappNumber.length === 10 ? `1${whatsappNumber}` : whatsappNumber}`
+    : '';
 
   return (
     <div
@@ -103,20 +108,24 @@ export const ProducerProfileModal: React.FC<ProducerProfileModalProps> = ({
         {/* Contact & Freight Availability */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {producer.phone && (
-          <a
-            href={`tel:${producer.phone}`}
-            className="bg-surface-container-low hover:bg-surface-container rounded-xl p-3.5 flex items-center gap-3 transition-colors"
-          >
-            <div className="w-9 h-9 rounded-lg bg-pure-white text-forest-green flex items-center justify-center shrink-0">
-              <Phone className="w-4 h-4" />
+            <div className="grid grid-cols-2 gap-2">
+              <a
+                href={`tel:${producer.phone}`}
+                className="bg-surface-container-low hover:bg-surface-container rounded-xl p-3 flex items-center justify-center gap-2 transition-colors"
+              >
+                <Phone className="w-4 h-4 text-forest-green" />
+                <span className="text-xs font-semibold text-on-surface">Llamar</span>
+              </a>
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="bg-light-green/50 hover:bg-light-green rounded-xl p-3 flex items-center justify-center gap-2 transition-colors"
+              >
+                <WhatsAppIcon className="w-4 h-4 text-forest-green" />
+                <span className="text-xs font-semibold text-on-surface">WhatsApp</span>
+              </a>
             </div>
-            <div className="min-w-0">
-              <p className="text-[11px] text-on-surface-variant">Teléfono directo</p>
-              <p className="text-sm font-semibold text-on-surface tabular-nums truncate">
-                {producer.phone}
-              </p>
-            </div>
-          </a>
           )}
 
           <div
@@ -152,6 +161,36 @@ export const ProducerProfileModal: React.FC<ProducerProfileModalProps> = ({
           <p className="text-xs text-on-surface-variant -mt-2 px-1">
             {producer.freightNote}
           </p>
+        )}
+
+        {producer.drivers && producer.drivers.length > 0 && (
+          <section className="bg-surface-container-low rounded-xl p-3.5 flex flex-col gap-2.5">
+            <h3 className="text-sm font-semibold text-on-surface">Conductores de la finca</h3>
+            {producer.drivers.filter((driver) => driver.name && driver.phone).map((driver) => {
+              const digits = driver.phone.replace(/\D/g, '');
+              const driverWhatsapp = digits
+                ? `https://wa.me/${digits.length === 10 ? `1${digits}` : digits}`
+                : '';
+              return (
+                <div key={driver.id} className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-on-surface truncate">{driver.name}</p>
+                    <p className="text-xs text-on-surface-variant truncate">
+                      {driver.vehicle ? `${driver.vehicle} · ` : ''}{driver.phone}
+                    </p>
+                  </div>
+                  <div className="flex gap-2 shrink-0">
+                    <a href={`tel:${driver.phone}`} aria-label={`Llamar a ${driver.name}`} className="w-9 h-9 rounded-full bg-pure-white text-forest-green flex items-center justify-center">
+                      <Phone className="w-4 h-4" />
+                    </a>
+                    <a href={driverWhatsapp} target="_blank" rel="noopener noreferrer" aria-label={`Escribir por WhatsApp a ${driver.name}`} className="w-9 h-9 rounded-full bg-light-green text-forest-green flex items-center justify-center">
+                      <WhatsAppIcon className="w-4 h-4" />
+                    </a>
+                  </div>
+                </div>
+              );
+            })}
+          </section>
         )}
 
         <button

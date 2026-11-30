@@ -1,11 +1,24 @@
 import 'dotenv/config';
+import { GoogleGenAI } from '@google/genai';
+import { createHash, randomUUID } from 'node:crypto';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { ChatMessage, ChatThread, Order, OrderStatus, OrderTracking, Product, ProductReview } from './src/types.ts';
+import type {
+  ChatMessage,
+  ChatThread,
+  Order,
+  OrderStatus,
+  OrderTracking,
+  ProducerTransferAccount,
+  Product,
+  ProductQualityGrade,
+  ProductReview,
+  WarrantyPolicy,
+} from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,6 +27,15 @@ const DATA_DIR = path.resolve(__dirname, '.data');
 const STATE_FILE = path.join(DATA_DIR, 'realtime_state.json');
 const DEMO_PRODUCT_ID = /^(marisco|fruta|vegetal|tuber|grano|lacteo|huevos)-/i;
 const DEMO_ORDER_ID = /^DEMO-MM-/i;
+const WARRANTY_POLICIES: WarrantyPolicy[] = [
+  'replace_up_to_7_percent_units',
+  'replace_all_verified_defects',
+  'refund_up_to_7_percent_total',
+  'protection_fee_7_percent',
+  'custom',
+];
+const QUALITY_GRADES: ProductQualityGrade[] = ['alta', 'buena', 'regular', 'mala'];
+const QUALITY_SCAN_TTL_MS = 15 * 60 * 1000;
 
 function isDemoProductId(id: string): boolean {
   return DEMO_PRODUCT_ID.test(id);
@@ -29,22 +51,37 @@ export interface ProductStockEntry {
 
 interface ServerState {
   threads: ChatThread[];
+  orders: Order[];
   trackingByOrderId: Record<string, OrderTracking>;
   orderStatusById: Record<string, OrderStatus>;
   stockByProductId: Record<string, ProductStockEntry>;
   customProducts: Product[];
   reviewsByProductId: Record<string, ProductReview[]>;
+  transferAccounts: Record<string, ProducerTransferAccount>;
 }
 
 function buildInitialState(): ServerState {
   return {
     threads: [],
+    orders: [],
     trackingByOrderId: {},
     orderStatusById: {},
     stockByProductId: {},
     customProducts: [],
     reviewsByProductId: {},
+    transferAccounts: {},
   };
+}
+
+function isTransferAccount(value: unknown): value is ProducerTransferAccount {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const account = value as Record<string, unknown>;
+  return (
+    typeof account.bankName === 'string' &&
+    typeof account.accountHolder === 'string' &&
+    typeof account.accountNumber === 'string' &&
+    (account.accountType === 'ahorro' || account.accountType === 'corriente')
+  );
 }
 
 function loadServerState(): ServerState {
@@ -62,6 +99,14 @@ function loadServerState(): ServerState {
                 !isDemoProductId(thread.productId || '')
             )
           : fallback.threads,
+        orders: Array.isArray(parsed.orders)
+            ? parsed.orders.filter(
+                (order) =>
+                  order &&
+                  typeof order.id === 'string' &&
+                  !DEMO_ORDER_ID.test(order.id)
+              )
+            : fallback.orders,
         trackingByOrderId: Object.fromEntries(
           Object.entries(parsed.trackingByOrderId || {}).filter(
             ([orderId]) => !DEMO_ORDER_ID.test(orderId)
@@ -88,6 +133,14 @@ function loadServerState(): ServerState {
                 )
               )
             : {},
+        transferAccounts:
+          parsed.transferAccounts && typeof parsed.transferAccounts === 'object'
+              ? Object.fromEntries(
+                  Object.entries(parsed.transferAccounts).filter(([, account]) =>
+                    isTransferAccount(account)
+                  )
+                )
+              : {},
       };
     }
   } catch {
@@ -112,7 +165,7 @@ function persistState() {
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '2mb' }));
   app.use((req, res, next) => {
     const origin = req.headers.origin;
     if (origin) {
@@ -150,60 +203,96 @@ async function startServer() {
       }
     }
   };
-
-  // Natural 30-second stock update cycle (organic harvests & marketplace purchases)
-  setInterval(() => {
-    const ids = Object.keys(state.stockByProductId);
-    if (ids.length === 0) return;
-
-    const changed: Record<string, ProductStockEntry> = {};
-    const now = Date.now();
-    const pickCount = Math.min(2, ids.length);
-    const picked = new Set<string>();
-
-    while (picked.size < pickCount) {
-      const idx = Math.floor(Math.random() * ids.length);
-      picked.add(ids[idx]);
+  const producerSubscriptions = new WeakMap<WebSocket, string>();
+  const qualityScanReceipts = new Map<
+    string,
+    {
+      grade: ProductQualityGrade;
+      reason: string;
+      scannedAt: string;
+      imageHash: string;
+      expiresAt: number;
     }
+  >();
+  const qualityScanRateLimits = new Map<string, { count: number; resetAt: number }>();
 
-    for (const id of picked) {
-      const entry = state.stockByProductId[id];
-      if (!entry) continue;
-
-      let nextStock = entry.stock;
-      if (entry.stock <= 5) {
-        // Fresh harvest replenishment when stock runs low
-        nextStock = entry.stock + Math.floor(Math.random() * 8) + 4;
-      } else {
-        // Natural marketplace movement: slight decrease from purchases or fresh harvest increase
-        const shouldIncrease = Math.random() < 0.35;
-        const delta = shouldIncrease
-          ? Math.floor(Math.random() * 5) + 1
-          : -(Math.floor(Math.random() * 3) + 1);
-        nextStock = Math.max(0, entry.stock + delta);
-      }
-
-      if (nextStock !== entry.stock) {
-        const updatedEntry: ProductStockEntry = {
-          stock: nextStock,
-          maxStock: Math.max(entry.maxStock || 50, nextStock),
-          paused: entry.paused,
-          price: entry.price,
-          updatedAt: now,
-        };
-        state.stockByProductId[id] = updatedEntry;
-        changed[id] = updatedEntry;
+  const sendOrderToProducer = (
+    producerId: string,
+    order: Order,
+    type: 'orders:new' | 'orders:updated' = 'orders:new'
+  ) => {
+    const serialized = JSON.stringify({ type, order });
+    for (const client of wss.clients) {
+      if (
+        client.readyState === WebSocket.OPEN &&
+        producerSubscriptions.get(client) === producerId
+      ) {
+        client.send(serialized);
       }
     }
+  };
 
-    if (Object.keys(changed).length > 0) {
-      persistState();
-      broadcast({
-        type: 'products:stock_sync',
-        stockByProductId: state.stockByProductId,
-      });
+  const updateOrderTracking = (
+    orderId: string,
+    tracking: OrderTracking,
+    nextStatus?: OrderStatus
+  ): { tracking?: OrderTracking; status?: OrderStatus; error?: string } => {
+    const existing = state.orders.find((order) => order.id === orderId);
+    if (!existing) return { error: 'Pedido no encontrado' };
+
+    const allowedTransitions: Partial<Record<OrderStatus, OrderStatus[]>> = {
+      nuevo: ['preparacion'],
+      preparacion: ['enviado'],
+      enviado: ['completado'],
+    };
+    if (
+      nextStatus &&
+      nextStatus !== existing.status &&
+      !allowedTransitions[existing.status]?.includes(nextStatus)
+    ) {
+      return { error: 'El pedido no puede avanzar a ese estado.' };
     }
-  }, 30000);
+
+    const currentTracking = existing.tracking || state.trackingByOrderId[orderId];
+    if (
+      existing.status !== 'nuevo' &&
+      (!currentTracking ||
+        tracking.driverName !== currentTracking.driverName ||
+        tracking.driverPhone !== currentTracking.driverPhone ||
+        tracking.vehicleLabel !== currentTracking.vehicleLabel)
+    ) {
+      return { error: 'El conductor ya no se puede cambiar después de aceptar el pedido.' };
+    }
+    if (
+      nextStatus === 'preparacion' &&
+      existing.deliveryMethod === 'domicilio' &&
+      (!tracking.driverName.trim() || !tracking.driverPhone.trim())
+    ) {
+      return { error: 'Asigna un conductor antes de aceptar el pedido.' };
+    }
+
+    const updatedTracking: OrderTracking = {
+      ...tracking,
+      orderId,
+      updatedAt: new Date().toISOString(),
+    };
+    const updatedStatus = nextStatus || existing.status;
+    state.trackingByOrderId[orderId] = updatedTracking;
+    state.orderStatusById[orderId] = updatedStatus;
+    state.orders = state.orders.map((order) =>
+      order.id === orderId
+        ? { ...order, status: updatedStatus, tracking: updatedTracking }
+        : order
+    );
+    persistState();
+    broadcast({
+      type: 'tracking:updated',
+      orderId,
+      tracking: updatedTracking,
+      status: updatedStatus,
+    });
+    return { tracking: updatedTracking, status: updatedStatus };
+  };
 
   const formatTimeLabel = () => {
     const now = new Date();
@@ -244,6 +333,7 @@ async function startServer() {
       try {
         const event = JSON.parse(String(raw)) as {
           type?: string;
+          producerId?: string;
           threadId?: string;
           message?: ChatMessage;
           order?: Order;
@@ -252,7 +342,16 @@ async function startServer() {
           status?: OrderStatus;
         };
 
-        if (event.type === 'chat:send' && event.threadId && event.message) {
+        if (event.type === 'orders:subscribe' && event.producerId) {
+          const producerId = String(event.producerId).trim();
+          if (producerId.startsWith('producer:')) {
+            producerSubscriptions.set(socket, producerId);
+            socket.send(JSON.stringify({
+              type: 'orders:sync',
+              orders: state.orders.filter((order) => order.producerId === producerId),
+            }));
+          }
+        } else if (event.type === 'chat:send' && event.threadId && event.message) {
           const msg: ChatMessage = {
             id: event.message.id || `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             threadId: event.threadId,
@@ -271,20 +370,10 @@ async function startServer() {
             persistState();
           }
         } else if (event.type === 'tracking:update' && event.orderId && event.tracking) {
-          state.trackingByOrderId[event.orderId] = {
-            ...event.tracking,
-            updatedAt: 'Ahora mismo',
-          };
-          if (event.status) {
-            state.orderStatusById[event.orderId] = event.status;
+          const result = updateOrderTracking(event.orderId, event.tracking, event.status);
+          if (result.error) {
+            socket.send(JSON.stringify({ type: 'tracking:error', orderId: event.orderId, error: result.error }));
           }
-          persistState();
-          broadcast({
-            type: 'tracking:updated',
-            orderId: event.orderId,
-            tracking: state.trackingByOrderId[event.orderId],
-            status: state.orderStatusById[event.orderId],
-          });
         }
       } catch {
         // Ignore malformed socket payloads
@@ -301,21 +390,198 @@ async function startServer() {
     });
   });
 
+  app.get('/api/producers/:producerId/transfer-account', (req, res) => {
+    const producerId = String(req.params.producerId || '').trim();
+    if (!producerId) {
+      res.status(400).json({ error: 'Productor inválido' });
+      return;
+    }
+    res.json({ account: state.transferAccounts[producerId] || null });
+  });
+
+  app.put('/api/producers/:producerId/transfer-account', (req, res) => {
+    const producerId = String(req.params.producerId || '').trim();
+    const account: unknown = req.body?.account;
+    if (!producerId || (account !== null && !isTransferAccount(account))) {
+      res.status(400).json({ error: 'Datos de transferencia inválidos' });
+      return;
+    }
+    if (account === null) {
+      delete state.transferAccounts[producerId];
+    } else {
+      state.transferAccounts[producerId] = {
+        bankName: account.bankName.trim(),
+        accountType: account.accountType,
+        accountHolder: account.accountHolder.trim(),
+        accountNumber: account.accountNumber.trim(),
+      };
+    }
+    persistState();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/products/quality-scan', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'El escáner de calidad no está configurado. Añade GEMINI_API_KEY al entorno del servidor.',
+      });
+      return;
+    }
+
+    const imageDataUrl = req.body?.imageDataUrl;
+    if (typeof imageDataUrl !== 'string' || imageDataUrl.length > 1_800_000) {
+      res.status(400).json({ error: 'La imagen debe ser válida y no superar el límite permitido.' });
+      return;
+    }
+    const imageMatch = imageDataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (!imageMatch) {
+      res.status(400).json({ error: 'Usa una imagen JPG, PNG o WebP.' });
+      return;
+    }
+
+    const [, mimeType, imageBase64] = imageMatch;
+    const imageSize = Buffer.byteLength(imageBase64, 'base64');
+    if (imageSize === 0 || imageSize > 1_300_000) {
+      res.status(400).json({ error: 'La imagen supera el límite de tamaño para la revisión.' });
+      return;
+    }
+
+    const now = Date.now();
+    const clientKey = req.ip || req.socket.remoteAddress || 'unknown';
+    const rateLimit = qualityScanRateLimits.get(clientKey);
+    if (rateLimit && rateLimit.resetAt > now && rateLimit.count >= 10) {
+      res.status(429).json({ error: 'Límite de escaneos alcanzado. Espera un minuto e inténtalo otra vez.' });
+      return;
+    }
+    qualityScanRateLimits.set(
+      clientKey,
+      rateLimit && rateLimit.resetAt > now
+        ? { count: rateLimit.count + 1, resetAt: rateLimit.resetAt }
+        : { count: 1, resetAt: now + 60_000 }
+    );
+    for (const [token, receipt] of qualityScanReceipts) {
+      if (receipt.expiresAt <= now) qualityScanReceipts.delete(token);
+    }
+    for (const [key, limit] of qualityScanRateLimits) {
+      if (limit.resetAt <= now) qualityScanRateLimits.delete(key);
+    }
+
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const response = await ai.models.generateContent({
+        model: 'gemini-flash-latest',
+        contents: [{
+          role: 'user',
+          parts: [
+            {
+              text: [
+                'Evalúa únicamente la apariencia visible del producto agrícola en esta foto, no su inocuidad ni calidad interna.',
+                'Responde solo JSON con grade (exactamente alta, buena, regular o mala) y reason (máximo 240 caracteres, en español).',
+                'alta: apariencia fresca y muy uniforme; buena: aspecto comercial aceptable con defectos menores; regular: defectos visibles relevantes; mala: deterioro o daño evidente.',
+                'Si la foto no permite evaluar el producto, usa regular y explica la limitación.',
+              ].join(' '),
+            },
+            { inlineData: { mimeType, data: imageBase64 } },
+          ],
+        }],
+      });
+
+      const responseText = response.text || '';
+      const jsonText = responseText.match(/\{[\s\S]*\}/)?.[0];
+      if (!jsonText) {
+        res.status(502).json({ error: 'La IA no devolvió una evaluación válida. Intenta con otra foto.' });
+        return;
+      }
+
+      const assessment = JSON.parse(jsonText) as { grade?: unknown; reason?: unknown };
+      if (
+        typeof assessment.grade !== 'string' ||
+        !QUALITY_GRADES.includes(assessment.grade as ProductQualityGrade) ||
+        typeof assessment.reason !== 'string'
+      ) {
+        res.status(502).json({ error: 'La IA no devolvió una evaluación válida. Intenta con otra foto.' });
+        return;
+      }
+
+      const scannedAt = new Date().toISOString();
+      const grade = assessment.grade as ProductQualityGrade;
+      const reason = assessment.reason.trim().slice(0, 240);
+      const scanToken = randomUUID();
+      qualityScanReceipts.set(scanToken, {
+        grade,
+        reason,
+        scannedAt,
+        imageHash: createHash('sha256').update(imageDataUrl).digest('hex'),
+        expiresAt: now + QUALITY_SCAN_TTL_MS,
+      });
+      res.json({
+        grade,
+        reason,
+        scannedAt,
+        scanToken,
+      });
+    } catch (error: unknown) {
+      console.error('Product quality scan failed:', error);
+      res.status(502).json({ error: 'No se pudo completar la revisión de calidad con IA.' });
+    }
+  });
+
   app.post('/api/products', (req, res) => {
     const product = req.body as Product;
     if (!product || !product.id || !product.name) {
       res.status(400).json({ error: 'Producto inválido' });
       return;
     }
+    const quality = product.qualityAssessment;
+    const scanToken = quality?.scanToken;
+    const scanReceipt = scanToken
+      ? qualityScanReceipts.get(scanToken)
+      : undefined;
+    if (
+      !quality ||
+      !scanToken ||
+      !['alta', 'buena'].includes(quality.grade) ||
+      typeof quality.reason !== 'string' ||
+      typeof quality.scannedAt !== 'string' ||
+      typeof product.imageUrl !== 'string' ||
+      !scanReceipt ||
+      scanReceipt.expiresAt <= Date.now() ||
+      scanReceipt.grade !== quality.grade ||
+      scanReceipt.reason !== quality.reason ||
+      scanReceipt.scannedAt !== quality.scannedAt ||
+      scanReceipt.imageHash !== createHash('sha256').update(product.imageUrl).digest('hex')
+    ) {
+      res.status(400).json({ error: 'El producto debe tener una evaluación visual alta o buena.' });
+      return;
+    }
+    qualityScanReceipts.delete(scanToken);
+    if (
+      !product.warrantyPolicy ||
+      !WARRANTY_POLICIES.includes(product.warrantyPolicy) ||
+      !product.producerWarrantyAcceptedAt ||
+      (product.warrantyPolicy === 'custom' && !product.warrantyCustomTerms?.trim())
+    ) {
+      res.status(400).json({ error: 'Selecciona y acepta una condición de garantía válida.' });
+      return;
+    }
+    const persistedProduct: Product = {
+      ...product,
+      qualityAssessment: {
+        grade: quality.grade,
+        reason: quality.reason,
+        scannedAt: quality.scannedAt,
+      },
+    };
     state.customProducts = [
-      product,
+      persistedProduct,
       ...state.customProducts.filter((p) => p.id !== product.id),
     ];
     state.stockByProductId[product.id] = {
       stock: Math.max(0, Number(product.stock) || 0),
       maxStock: Math.max(1, Number(product.maxStock) || Number(product.stock) || 50),
       paused: Boolean(product.paused),
-      price: product.price,
+      price: persistedProduct.price,
       updatedAt: Date.now(),
     };
     persistState();
@@ -324,7 +590,88 @@ async function startServer() {
       stockByProductId: state.stockByProductId,
       customProducts: state.customProducts,
     });
-    res.json({ ok: true, product });
+    res.json({ ok: true, product: persistedProduct });
+  });
+
+  app.patch('/api/producers/:producerId/profile', (req, res) => {
+    const producerId = String(req.params.producerId || '').trim();
+    const body = req.body as Pick<
+      Product,
+      | 'producerPhone'
+      | 'producerName'
+      | 'farmName'
+      | 'producerAvatarUrl'
+      | 'producerDrivers'
+      | 'producerHasFreight'
+      | 'producerFreightNote'
+    >;
+    if (
+      !producerId ||
+      typeof body.producerPhone !== 'string' ||
+      typeof body.producerName !== 'string' ||
+      typeof body.farmName !== 'string'
+    ) {
+      res.status(400).json({ error: 'Perfil de productor inválido' });
+      return;
+    }
+
+    const publicProfile = {
+      producerName: body.producerName,
+      farmName: body.farmName,
+      producerPhone: body.producerPhone,
+      producerAvatarUrl: typeof body.producerAvatarUrl === 'string'
+        ? body.producerAvatarUrl
+        : undefined,
+      producerDrivers: Array.isArray(body.producerDrivers)
+        ? body.producerDrivers.filter((driver) =>
+            driver &&
+            typeof driver.id === 'string' &&
+            typeof driver.name === 'string' &&
+            typeof driver.phone === 'string' &&
+            (driver.vehicle === undefined || typeof driver.vehicle === 'string')
+          )
+        : undefined,
+      producerHasFreight: typeof body.producerHasFreight === 'boolean'
+        ? body.producerHasFreight
+        : undefined,
+      producerFreightNote: typeof body.producerFreightNote === 'string'
+        ? body.producerFreightNote
+        : undefined,
+    };
+
+    state.customProducts = state.customProducts.map((product) =>
+      product.producerId === producerId
+        ? { ...product, ...publicProfile }
+        : product
+    );
+    persistState();
+    broadcast({
+      type: 'products:stock_sync',
+      stockByProductId: state.stockByProductId,
+      customProducts: state.customProducts,
+    });
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/products/:productId', (req, res) => {
+    const productId = String(req.params.productId || '').trim();
+    const producerId = String(req.body?.producerId || '').trim();
+    const product = state.customProducts.find((entry) => entry.id === productId);
+    if (!product) {
+      res.status(404).json({ error: 'Producto no encontrado' });
+      return;
+    }
+    if (!producerId || product.producerId !== producerId) {
+      res.status(403).json({ error: 'No puedes eliminar este producto' });
+      return;
+    }
+
+    state.customProducts = state.customProducts.filter((entry) => entry.id !== productId);
+    delete state.stockByProductId[productId];
+    delete state.reviewsByProductId[productId];
+    persistState();
+    broadcast({ type: 'products:deleted', deletedProductId: productId });
+    res.json({ ok: true });
   });
 
   app.patch('/api/products/:productId/stock', (req, res) => {
@@ -505,67 +852,241 @@ async function startServer() {
 
   // Live order & tracking endpoints
   app.post('/api/orders', (req, res) => {
-    const order = req.body as Order;
-    if (!order || !order.id) {
+    const body = req.body as unknown;
+    const incomingOrders =
+      body &&
+      typeof body === 'object' &&
+      'orders' in body &&
+      Array.isArray((body as { orders?: unknown }).orders)
+        ? (body as { orders: Order[] }).orders
+        : [body as Order];
+    if (incomingOrders.length === 0) {
       res.status(400).json({ error: 'Pedido inválido' });
       return;
     }
-    state.orderStatusById[order.id] = order.status;
-    if (Array.isArray(order.items)) {
-      const now = Date.now();
-      for (const item of order.items) {
-        const current = state.stockByProductId[item.productId];
-        if (current) {
-          const nextStock = Math.max(0, current.stock - (Number(item.quantity) || 0));
-          state.stockByProductId[item.productId] = {
-            ...current,
-            stock: nextStock,
-            updatedAt: now,
-          };
-        }
+
+    const ordersWithProducer: Array<{ order: Order; producerId: string }> = [];
+    for (const order of incomingOrders) {
+      const producerId = order?.producerId || order?.tracking?.producerId;
+      if (
+        !order ||
+        typeof order.id !== 'string' ||
+        !producerId ||
+        !Array.isArray(order.items)
+      ) {
+        res.status(400).json({ error: 'Pedido inválido' });
+        return;
       }
-      broadcast({
-        type: 'products:stock_sync',
+      ordersWithProducer.push({
+        order: { ...order, producerId },
+        producerId,
+      });
+    }
+    const normalizedOrders = ordersWithProducer.map(({ order }) => order);
+
+    const orderIds = new Set(normalizedOrders.map((order) => order.id));
+    if (orderIds.size !== normalizedOrders.length) {
+      res.status(400).json({ error: 'Los pedidos deben tener identificadores únicos' });
+      return;
+    }
+    const existingOrderCount = normalizedOrders.filter((order) =>
+      state.orders.some((storedOrder) => storedOrder.id === order.id)
+    ).length;
+    if (existingOrderCount === normalizedOrders.length) {
+      res.json({
+        ok: true,
+        duplicate: true,
         stockByProductId: state.stockByProductId,
       });
+      return;
     }
-    if (order.tracking) {
-      state.trackingByOrderId[order.id] = order.tracking;
-      broadcast({
-        type: 'tracking:updated',
-        orderId: order.id,
-        tracking: order.tracking,
-        status: order.status,
-      });
+    if (existingOrderCount > 0) {
+      res.status(409).json({ error: 'El grupo de pedidos ya se procesó parcialmente' });
+      return;
+    }
+
+    const quantityByProductId = new Map<string, number>();
+    for (const order of normalizedOrders) {
+      for (const item of order.items) {
+        if (
+          !item ||
+          typeof item.productId !== 'string' ||
+          !Number.isFinite(item.quantity) ||
+          item.quantity <= 0
+        ) {
+          res.status(400).json({ error: 'Los productos del pedido son inválidos' });
+          return;
+        }
+        quantityByProductId.set(
+          item.productId,
+          (quantityByProductId.get(item.productId) || 0) + item.quantity
+        );
+      }
+    }
+
+    const now = Date.now();
+    for (const order of normalizedOrders) {
+      const expectedSubtotal = order.items.reduce(
+        (sum, item) => sum + item.subtotal,
+        0
+      );
+      const expectedWarrantyFee = Math.round(
+        order.items.reduce(
+          (sum, item) =>
+            sum +
+            (item.warrantyPolicy === 'protection_fee_7_percent'
+              ? item.subtotal * 0.07
+              : 0),
+          0
+        )
+      );
+      if (!Number.isFinite(order.subtotal) || Math.abs(order.subtotal - expectedSubtotal) > 0.01) {
+        res.status(400).json({ error: 'El subtotal del pedido no coincide con sus productos.' });
+        return;
+      }
+      if (order.items.some((item) => item.warrantyPolicy) && !order.warrantyConsentAcceptedAt) {
+        res.status(400).json({ error: 'Falta la aceptación de las condiciones de garantía.' });
+        return;
+      }
+      if ((order.warrantyFee || 0) !== expectedWarrantyFee) {
+        res.status(400).json({ error: 'El cargo de protección no coincide con la garantía seleccionada.' });
+        return;
+      }
+      if (
+        order.deliveryMethod === 'retiro' &&
+        order.deliveryCost !== 0
+      ) {
+        res.status(400).json({ error: 'El retiro en finca no puede incluir un cargo de flete.' });
+        return;
+      }
+      if (
+        order.deliveryMethod === 'domicilio' &&
+        (!Number.isFinite(order.deliveryDistanceKm) ||
+          (order.freightRatePerKm !== undefined && order.freightRatePerKm !== 75) ||
+          order.deliveryCost !== Math.round((order.deliveryDistanceKm || 0) * 75))
+      ) {
+        res.status(400).json({ error: 'El flete debe calcularse a RD$75 por kilómetro.' });
+        return;
+      }
+      if (
+        order.paymentMethod === 'contra_entrega' &&
+        (order.deliveryMethod !== 'domicilio' ||
+          order.items.some((item) => {
+            const product = state.customProducts.find((entry) => entry.id === item.productId);
+            return product && product.producerHasFreight !== true;
+          }))
+      ) {
+        res.status(400).json({ error: 'El pago contra entrega requiere una finca con flete a domicilio.' });
+        return;
+      }
+      const expectedTotal =
+        expectedSubtotal + order.deliveryCost + expectedWarrantyFee;
+      if (!Number.isFinite(order.total) || Math.abs(order.total - expectedTotal) > 0.01) {
+        res.status(400).json({ error: 'El total del pedido no coincide con sus cargos.' });
+        return;
+      }
+    }
+
+    for (const [productId, quantity] of quantityByProductId) {
+      const current = state.stockByProductId[productId];
+      if (current && quantity > current.stock) {
+        res.status(409).json({ error: 'Existencias insuficientes para completar el pedido' });
+        return;
+      }
+    }
+
+    state.orders = [...normalizedOrders, ...state.orders];
+    for (const order of normalizedOrders) {
+      state.orderStatusById[order.id] = order.status;
+      if (order.tracking) {
+        state.trackingByOrderId[order.id] = order.tracking;
+      }
+    }
+    for (const [productId, quantity] of quantityByProductId) {
+      const current = state.stockByProductId[productId];
+      if (!current) continue;
+      state.stockByProductId[productId] = {
+        ...current,
+        stock: Math.max(0, current.stock - quantity),
+        updatedAt: now,
+      };
+    }
+    broadcast({
+      type: 'products:stock_sync',
+      stockByProductId: state.stockByProductId,
+    });
+    persistState();
+    for (const { order, producerId } of ordersWithProducer) {
+      sendOrderToProducer(producerId, order);
+    }
+    res.status(201).json({
+      ok: true,
+      stockByProductId: state.stockByProductId,
+    });
+  });
+
+  app.patch('/api/orders/:orderId', (req, res) => {
+    const { orderId } = req.params;
+    const existing = state.orders.find((order) => order.id === orderId);
+    if (!existing) {
+      res.status(404).json({ error: 'Pedido no encontrado' });
+      return;
+    }
+
+    const body = req.body as Partial<Order>;
+    const validStatuses: OrderStatus[] = [
+      'nuevo',
+      'preparacion',
+      'enviado',
+      'completado',
+      'cancelado',
+    ];
+    if (body.status && !validStatuses.includes(body.status)) {
+      res.status(400).json({ error: 'Estado de pedido inválido' });
+      return;
+    }
+    if (body.items && !Array.isArray(body.items)) {
+      res.status(400).json({ error: 'Productos del pedido inválidos' });
+      return;
+    }
+
+    const updatedOrder: Order = {
+      ...existing,
+      ...(body.status ? { status: body.status } : {}),
+      ...(typeof body.estimatedDelivery === 'string'
+        ? { estimatedDelivery: body.estimatedDelivery }
+        : {}),
+      ...(body.items ? { items: body.items } : {}),
+      ...(typeof body.subtotal === 'number' ? { subtotal: body.subtotal } : {}),
+      ...(typeof body.total === 'number' ? { total: body.total } : {}),
+    };
+    state.orders = state.orders.map((order) =>
+      order.id === orderId ? updatedOrder : order
+    );
+    if (body.status) {
+      state.orderStatusById[orderId] = body.status;
     }
     persistState();
-    res.json({ ok: true });
+    const producerId = updatedOrder.producerId || updatedOrder.tracking?.producerId;
+    if (producerId) {
+      sendOrderToProducer(producerId, updatedOrder, 'orders:updated');
+    }
+    res.json({ ok: true, order: updatedOrder });
   });
 
   app.patch('/api/orders/:orderId/tracking', (req, res) => {
     const { orderId } = req.params;
     const body = req.body as { tracking?: OrderTracking; status?: OrderStatus };
-    if (body.tracking) {
-      state.trackingByOrderId[orderId] = {
-        ...body.tracking,
-        orderId,
-        updatedAt: 'Ahora mismo',
-      };
+    if (!body.tracking) {
+      res.status(400).json({ error: 'Datos de seguimiento inválidos' });
+      return;
     }
-    if (body.status) {
-      state.orderStatusById[orderId] = body.status;
+    const result = updateOrderTracking(orderId, body.tracking, body.status);
+    if (result.error) {
+      res.status(result.error === 'Pedido no encontrado' ? 404 : 409).json({ error: result.error });
+      return;
     }
-    persistState();
-    broadcast({
-      type: 'tracking:updated',
-      orderId,
-      tracking: state.trackingByOrderId[orderId],
-      status: state.orderStatusById[orderId],
-    });
-    res.json({
-      tracking: state.trackingByOrderId[orderId],
-      status: state.orderStatusById[orderId],
-    });
+    res.json({ tracking: result.tracking, status: result.status });
   });
 
   if (process.env.NODE_ENV !== 'production') {

@@ -8,6 +8,7 @@ import {
   Plus,
   Send,
   Share2,
+  ShieldCheck,
   ShoppingCart,
   Star,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import { Producer, Product } from '../types';
 import { formatCurrency } from '../utils/format';
 import { isProductAvailableForPurchase } from '../utils/productAvailability';
 import { MediaCard } from '../components/MediaCard';
+import { getWarrantyPolicyDescription } from '../utils/warranty';
 
 interface ProductDetailViewProps {
   product: Product;
@@ -221,6 +223,16 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               </div>
             )}
           </div>
+
+          <section className="rounded-2xl border border-leaf-green/25 bg-light-green/25 p-4 flex items-start gap-3">
+            <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-forest-green" />
+            <div>
+              <h2 className="text-sm font-semibold text-forest-green">Garantía de la finca</h2>
+              <p className="mt-1 text-sm text-on-surface-variant">
+                {getWarrantyPolicyDescription(product.warrantyPolicy, product.warrantyCustomTerms)}
+              </p>
+            </div>
+          </section>
 
           {/* Interactive Quantity Selector */}
           <div className={`rounded-2xl p-4 flex flex-col gap-3 ${

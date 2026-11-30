@@ -9,6 +9,7 @@ import {
   PlayCircle,
   Plus,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
 import { Product } from '../types';
@@ -20,6 +21,7 @@ interface ProducerInventoryViewProps {
   onUpdateStock: (productId: string, newStock: number) => void;
   onUpdatePrice: (productId: string, newPrice: number) => void;
   onTogglePause: (productId: string) => void;
+  onDeleteProduct: (productId: string) => void;
   onGoToPublish: () => void;
 }
 
@@ -30,6 +32,7 @@ export const ProducerInventoryView: React.FC<ProducerInventoryViewProps> = ({
   onUpdateStock,
   onUpdatePrice,
   onTogglePause,
+  onDeleteProduct,
   onGoToPublish,
 }) => {
   const [search, setSearch] = useState('');
@@ -39,6 +42,7 @@ export const ProducerInventoryView: React.FC<ProducerInventoryViewProps> = ({
     product: Product;
     value: string;
   } | null>(null);
+  const [deletingProduct, setDeletingProduct] = useState<Product | null>(null);
 
   const activeCount = products.filter((p) => !p.paused && p.stock > 15).length;
   const lowStockCount = products.filter((p) => !p.paused && p.stock > 0 && p.stock <= 15).length;
@@ -345,6 +349,15 @@ export const ProducerInventoryView: React.FC<ProducerInventoryViewProps> = ({
                       <PauseCircle className="w-4 h-4" />
                     )}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeletingProduct(item)}
+                    title="Eliminar producto"
+                    aria-label={`Eliminar ${item.name} del inventario`}
+                    className="w-8 h-8 rounded-lg bg-error-container/70 hover:bg-error-container text-error flex items-center justify-center transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
             </article>
@@ -420,6 +433,54 @@ export const ProducerInventoryView: React.FC<ProducerInventoryViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {deletingProduct && (
+        <div
+          className="fixed inset-0 z-50 bg-on-surface/45 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-product-title"
+          onClick={() => setDeletingProduct(null)}
+        >
+          <div
+            className="bg-surface-container-lowest w-full max-w-sm rounded-2xl p-6 shadow-2xl space-y-4"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-error-container text-error flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 id="delete-product-title" className="text-lg font-headline font-bold text-on-surface">
+                  Eliminar producto
+                </h2>
+                <p className="mt-1 text-sm text-on-surface-variant">
+                  ¿Seguro que deseas eliminar “{deletingProduct.name}” del inventario? Esta acción no se puede deshacer.
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => setDeletingProduct(null)}
+                className="flex-1 h-11 rounded-xl bg-surface-container text-on-surface text-sm font-semibold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteProduct(deletingProduct.id);
+                  setDeletingProduct(null);
+                }}
+                className="flex-1 h-11 rounded-xl bg-error text-pure-white text-sm font-semibold cursor-pointer"
+              >
+                Eliminar
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -18,6 +18,7 @@ import {
   OrderStatus,
   OrderTracking,
   Producer,
+  ProducerTransferAccount,
   Product,
   ProductCategory,
   ProductReview,
@@ -55,8 +56,9 @@ function isDemoProductId(id: string): boolean {
   return DEMO_PRODUCT_ID.test(id);
 }
 
-function buildProducerDirectory(products: Product[]): Producer[] {
+function buildProducerDirectory(products: Product[], session: UserSession): Producer[] {
   const producers = new Map<string, Producer>();
+  const sessionProducerId = `producer:${session.email.trim().toLowerCase()}`;
   for (const product of products) {
     if (producers.has(product.producerId)) continue;
     const initials = product.producerName
@@ -78,12 +80,33 @@ function buildProducerDirectory(products: Product[]): Producer[] {
       verified: false,
       bio: '',
       specialty: '',
-      phone: '',
-      hasFreight: undefined,
+      phone: product.producerId === sessionProducerId
+        ? session.phone
+        : product.producerPhone || '',
+      hasFreight: product.producerId === sessionProducerId
+        ? session.hasFreight
+        : product.producerHasFreight,
+      freightNote: product.producerId === sessionProducerId
+        ? session.freightNote
+        : product.producerFreightNote,
+      avatarUrl: product.producerId === sessionProducerId
+        ? session.avatarUrl
+        : product.producerAvatarUrl,
+      drivers: product.producerId === sessionProducerId
+        ? session.drivers
+        : product.producerDrivers,
       initials,
     });
   }
   return [...producers.values()];
+}
+
+function mergeOrders(existing: Order[], incoming: Order[]): Order[] {
+  const ordersById = new Map(existing.map((order) => [order.id, order]));
+  for (const order of incoming) {
+    ordersById.set(order.id, { ...ordersById.get(order.id), ...order });
+  }
+  return [...ordersById.values()];
 }
 
 interface PersistedState {
@@ -119,6 +142,7 @@ function sanitizeSession(rawSession: UserSession): UserSession {
       phone: rawSession.phone,
       location: rawSession.location,
       firebaseUid: rawSession.firebaseUid,
+      avatarUrl: rawSession.avatarUrl,
     };
   }
   return {
@@ -239,6 +263,8 @@ export default function App() {
   const [exploreCategory, setExploreCategory] = useState<ProductCategory | 'Todos'>('Todos');
   const [exploreSearch, setExploreSearch] = useState<string>('');
   const [lastOrder, setLastOrder] = useState<Order | null>(null);
+  const [lastOrderCount, setLastOrderCount] = useState(0);
+  const [lastOrderTotal, setLastOrderTotal] = useState(0);
   const [activeProducerModal, setActiveProducerModal] = useState<Producer | null>(null);
   const [invoiceModalOrder, setInvoiceModalOrder] = useState<Order | null>(null);
   const [toasts, setToasts] = useState<ToastNotification[]>([]);
@@ -249,6 +275,14 @@ export default function App() {
   const visibleThreads = threads.filter((thread) => !hiddenChatIds.includes(thread.id));
   const hiddenOrderIds = hiddenOrderIdsByUser[chatIdentityKey] || [];
   const buyerVisibleOrders = orders.filter((order) => !hiddenOrderIds.includes(order.id));
+  const sessionProducerId =
+    session.role === 'producer'
+      ? `producer:${session.email.trim().toLowerCase()}`
+      : '';
+  const producerOrders = orders.filter(
+    (order) =>
+      (order.producerId || order.tracking?.producerId) === sessionProducerId
+  );
 
   useEffect(() => {
     try {
@@ -286,6 +320,9 @@ export default function App() {
 
       setProducts((prev) => {
         const nextList = [...prev];
+        const remoteProductsById = new Map(
+          (customProducts || []).map((product) => [product.id, product])
+        );
         if (Array.isArray(customProducts)) {
           for (const cp of customProducts) {
             if (!nextList.some((p) => p.id === cp.id)) {
@@ -295,6 +332,7 @@ export default function App() {
         }
         return nextList.map((p) => {
           const entry = stockByProductId?.[p.id];
+          const publicProduct = remoteProductsById.get(p.id);
           const extraReviews = reviewsByProductId?.[p.id];
           let mergedReviews = p.reviews;
           let nextRating = p.rating;
@@ -315,6 +353,13 @@ export default function App() {
 
           return {
             ...p,
+            producerPhone: publicProduct?.producerPhone ?? p.producerPhone,
+            producerName: publicProduct?.producerName ?? p.producerName,
+            farmName: publicProduct?.farmName ?? p.farmName,
+            producerAvatarUrl: publicProduct?.producerAvatarUrl ?? p.producerAvatarUrl,
+            producerDrivers: publicProduct?.producerDrivers ?? p.producerDrivers,
+            producerHasFreight: publicProduct?.producerHasFreight ?? p.producerHasFreight,
+            producerFreightNote: publicProduct?.producerFreightNote ?? p.producerFreightNote,
             stock: entry ? Math.max(0, entry.stock) : p.stock,
             maxStock: entry
               ? Math.max(p.maxStock, entry.maxStock || entry.stock)
@@ -347,7 +392,7 @@ export default function App() {
     []
   );
 
-  // Sync stock from server on mount & naturally every 30 seconds
+  // Sync the latest stock from the server on mount and every 30 seconds.
   useEffect(() => {
     const syncStock = () => {
       fetch(apiUrl('/api/products'))
@@ -394,6 +439,17 @@ export default function App() {
       const socket = new WebSocket(wsUrl());
       wsRef.current = socket;
 
+      socket.onopen = () => {
+        if (session.isAuthenticated && session.role === 'producer') {
+          socket.send(
+            JSON.stringify({
+              type: 'orders:subscribe',
+              producerId: `producer:${session.email.trim().toLowerCase()}`,
+            })
+          );
+        }
+      };
+
       socket.onmessage = (event) => {
         try {
           const payload = JSON.parse(String(event.data)) as {
@@ -404,6 +460,8 @@ export default function App() {
             message?: ChatMessage;
             trackingByOrderId?: Record<string, OrderTracking>;
             orderStatusById?: Record<string, OrderStatus>;
+            orders?: Order[];
+            order?: Order;
             orderId?: string;
             tracking?: OrderTracking;
             status?: OrderStatus;
@@ -414,6 +472,7 @@ export default function App() {
             customProducts?: Product[];
             reviewsByProductId?: Record<string, ProductReview[]>;
             productId?: string;
+            deletedProductId?: string;
             review?: ProductReview;
           };
 
@@ -443,6 +502,24 @@ export default function App() {
             }
           } else if (payload.type === 'products:stock_sync') {
             applyServerStock(payload.stockByProductId, payload.customProducts);
+          } else if (payload.type === 'orders:sync' && Array.isArray(payload.orders)) {
+            setOrders((prev) => mergeOrders(prev, payload.orders!));
+          } else if (
+            (payload.type === 'orders:new' || payload.type === 'orders:updated') &&
+            payload.order &&
+            payload.order.producerId === sessionProducerId
+          ) {
+            setOrders((prev) => mergeOrders(prev, [payload.order!]));
+          } else if (payload.type === 'products:deleted' && payload.deletedProductId) {
+            setProducts((current) =>
+              current.filter((product) => product.id !== payload.deletedProductId)
+            );
+            setCart((current) =>
+              current.filter((item) => item.productId !== payload.deletedProductId)
+            );
+            setFavorites((current) =>
+              current.filter((id) => id !== payload.deletedProductId)
+            );
           } else if (
             payload.type === 'products:review_added' &&
             payload.productId &&
@@ -505,7 +582,7 @@ export default function App() {
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       wsRef.current?.close();
     };
-  }, []);
+  }, [session.email, session.isAuthenticated, session.role, sessionProducerId]);
 
   const showToast = useCallback(
     (message: string, type: ToastNotification['type'] = 'success') => {
@@ -522,6 +599,45 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  useEffect(() => {
+    if (!session.isAuthenticated || session.role !== 'producer') return;
+    const producerId = `producer:${session.email.trim().toLowerCase()}`;
+    const controller = new AbortController();
+    const hasLocalAccount = Boolean(session.transferAccount);
+    fetch(apiUrl(`/api/producers/${encodeURIComponent(producerId)}/transfer-account`), {
+      method: hasLocalAccount ? 'PUT' : 'GET',
+      headers: { 'Content-Type': 'application/json' },
+      body: hasLocalAccount
+        ? JSON.stringify({ account: session.transferAccount })
+        : undefined,
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('No se pudieron sincronizar los datos bancarios del productor.');
+        if (!hasLocalAccount) {
+          const result = await response.json() as { account: ProducerTransferAccount | null };
+          setSession((current) =>
+            current.email === session.email
+              ? { ...current, transferAccount: result.account || undefined }
+              : current
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        showToast(
+          error instanceof Error ? error.message : 'No se pudieron sincronizar los datos bancarios.',
+          'warning'
+        );
+      });
+    return () => controller.abort();
+  }, [
+    session.isAuthenticated,
+    session.role,
+    session.email,
+    showToast,
+  ]);
+
   const navigate = useCallback((view: AppView) => {
     setCurrentView((prev) => {
       if (prev !== view) {
@@ -531,6 +647,19 @@ export default function App() {
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
+
+  const navigateFromOrderSuccess = useCallback(
+    (view: 'buyer-orders' | 'explore') => {
+      setViewHistory([]);
+      if (view === 'explore') {
+        setExploreCategory('Todos');
+        setExploreSearch('');
+      }
+      setCurrentView(view);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    []
+  );
 
   const handleBack = useCallback(() => {
     setViewHistory((prev) => {
@@ -638,8 +767,12 @@ export default function App() {
   );
 
   const handlePlaceOrder = useCallback(
-    (newOrder: Order) => {
-      const unavailableItem = newOrder.items.find((item) => {
+    async (newOrders: Order[]) => {
+      if (newOrders.length === 0) {
+        throw new Error('No hay pedidos válidos para confirmar.');
+      }
+      const requestedItems = newOrders.flatMap((order) => order.items);
+      const unavailableItem = requestedItems.find((item) => {
         const product = products.find((entry) => entry.id === item.productId);
         return (
           !product ||
@@ -648,35 +781,55 @@ export default function App() {
         );
       });
       if (unavailableItem) {
-        showToast(
-          'No se pudo confirmar: revisa el stock y el estado de los productos.',
-          'warning'
-        );
-        return;
+        throw new Error('No se pudo confirmar: revisa el stock y el estado de los productos.');
       }
 
-      setOrders((prev) => [newOrder, ...prev]);
+      const response = await fetch(apiUrl('/api/orders'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orders: newOrders }),
+      });
+      if (!response.ok) {
+        throw new Error('El servidor no pudo guardar el pedido.');
+      }
+      const result = (await response.json()) as {
+        stockByProductId?: Record<string, { stock: number }>;
+      };
+      const orderedQuantityByProduct = new Map<string, number>();
+      for (const item of requestedItems) {
+        orderedQuantityByProduct.set(
+          item.productId,
+          (orderedQuantityByProduct.get(item.productId) || 0) + item.quantity
+        );
+      }
+
+      setOrders((prev) => mergeOrders(prev, newOrders));
       setProducts((prev) =>
         prev.map((p) => {
-          const ordered = newOrder.items.find((it) => it.productId === p.id);
-          if (!ordered) return p;
-          return { ...p, stock: Math.max(0, p.stock - ordered.quantity) };
+          const orderedQuantity = orderedQuantityByProduct.get(p.id);
+          if (!orderedQuantity) return p;
+          const serverStock = result.stockByProductId?.[p.id]?.stock;
+          return {
+            ...p,
+            stock:
+              typeof serverStock === 'number'
+                ? serverStock
+                : Math.max(0, p.stock - orderedQuantity),
+          };
         })
       );
       setCart([]);
-      setLastOrder(newOrder);
-      setTrackingOrderId(newOrder.id);
-
-      fetch(apiUrl('/api/orders'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newOrder),
-      }).catch(() => {
-        // Ignore network warning in standalone preview
-      });
+      setLastOrder(newOrders[0]);
+      setLastOrderCount(newOrders.length);
+      setLastOrderTotal(newOrders.reduce((sum, order) => sum + order.total, 0));
+      setTrackingOrderId(newOrders[0].id);
 
       navigate('order-success');
-      showToast(`Pedido #${newOrder.id} confirmado con éxito`);
+      showToast(
+        newOrders.length === 1
+          ? `Pedido #${newOrders[0].id} confirmado con éxito`
+          : `Se confirmaron ${newOrders.length} pedidos, uno por finca`
+      );
     },
     [navigate, products, showToast]
   );
@@ -695,6 +848,23 @@ export default function App() {
         setOrders((prev) =>
           prev.map((item) => (item.id === orderId ? cancelledOrder : item))
         );
+        fetch(apiUrl(`/api/orders/${orderId}`), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            status: 'cancelado',
+            estimatedDelivery: cancelledOrder.estimatedDelivery,
+          }),
+        }).then((response) => {
+          if (!response.ok) {
+            throw new Error('No se pudo informar la cancelación al productor.');
+          }
+        }).catch((error: unknown) => {
+          showToast(
+            error instanceof Error ? error.message : 'No se pudo informar la cancelación al productor.',
+            'warning'
+          );
+        });
         setProducts((prev) =>
           prev.map((product) => {
             const ordered = order.items.find(
@@ -716,7 +886,7 @@ export default function App() {
               paused: product.paused,
             }),
           }).catch(() => {
-            // Keep the local cancellation if the server is temporarily unavailable.
+            showToast('No se pudo sincronizar la devolución de existencias.', 'warning');
           });
         });
         showToast(`Pedido #${orderId} cancelado. El stock fue devuelto.`, 'info');
@@ -817,8 +987,28 @@ export default function App() {
             paused: product.paused,
           }),
         }).catch(() => {
-          // Keep the local edit if the server is temporarily unavailable.
+          showToast('No se pudo sincronizar el stock actualizado.', 'warning');
         });
+      });
+      fetch(apiUrl(`/api/orders/${orderId}`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: updatedItems,
+          subtotal: updatedOrder.subtotal,
+          total: updatedOrder.total,
+        }),
+      }).then((response) => {
+        if (!response.ok) {
+          throw new Error('No se pudo enviar la modificación del pedido al productor.');
+        }
+      }).catch((error: unknown) => {
+        showToast(
+          error instanceof Error
+            ? error.message
+            : 'No se pudo enviar la modificación del pedido al productor.',
+          'warning'
+        );
       });
       showToast(`Pedido #${orderId} actualizado`);
       return true;
@@ -842,6 +1032,44 @@ export default function App() {
     (updates: Partial<UserSession>) => {
       const nextSession = sanitizeSession({ ...session, ...updates });
       setSession(nextSession);
+      if (nextSession.role === 'producer') {
+        const producerId = `producer:${session.email.trim().toLowerCase()}`;
+        const publicProfile = {
+          producerName: nextSession.name,
+          farmName: nextSession.farmName || nextSession.name,
+          producerPhone: nextSession.phone,
+          producerAvatarUrl: nextSession.avatarUrl,
+          producerDrivers: nextSession.hasFreight ? nextSession.drivers : [],
+          producerHasFreight: nextSession.hasFreight,
+          producerFreightNote: nextSession.freightNote,
+        };
+        setProducts((current) => current.map((product) =>
+          product.producerId === producerId ? { ...product, ...publicProfile } : product
+        ));
+        fetch(apiUrl(`/api/producers/${encodeURIComponent(producerId)}/profile`), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(publicProfile),
+        }).then((response) => {
+          if (!response.ok) throw new Error('No se pudieron compartir los datos del perfil con el catálogo.');
+        }).catch((error: unknown) => {
+          showToast(error instanceof Error ? error.message : 'No se pudieron compartir los datos del perfil.', 'warning');
+        });
+        if (Object.prototype.hasOwnProperty.call(updates, 'transferAccount')) {
+          fetch(apiUrl(`/api/producers/${encodeURIComponent(producerId)}/transfer-account`), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ account: nextSession.transferAccount || null }),
+          }).then((response) => {
+            if (!response.ok) throw new Error('No se pudieron guardar los datos bancarios para transferencias.');
+          }).catch((error: unknown) => {
+            showToast(
+              error instanceof Error ? error.message : 'No se pudieron guardar los datos bancarios.',
+              'warning'
+            );
+          });
+        }
+      }
       showToast('Datos del perfil actualizados correctamente');
       if (nextSession.firebaseUid) {
         void import('./services/googleAuth')
@@ -927,16 +1155,50 @@ export default function App() {
     [products, showToast]
   );
 
+  const handleDeleteProduct = useCallback(
+    (productId: string) => {
+      const producerId = `producer:${session.email.trim().toLowerCase()}`;
+      const product = products.find((entry) => entry.id === productId);
+      if (!product || product.producerId !== producerId) {
+        showToast('No se pudo eliminar: el producto no pertenece a tu inventario.', 'warning');
+        return;
+      }
+
+      setProducts((current) => current.filter((entry) => entry.id !== productId));
+      setCart((current) => current.filter((item) => item.productId !== productId));
+      setFavorites((current) => current.filter((id) => id !== productId));
+      fetch(apiUrl(`/api/products/${encodeURIComponent(productId)}`), {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ producerId }),
+      }).then((response) => {
+        if (!response.ok) throw new Error('No se pudo eliminar el producto del catálogo compartido.');
+      }).catch((error: unknown) => {
+        showToast(
+          error instanceof Error ? error.message : 'No se pudo eliminar el producto del catálogo.',
+          'warning'
+        );
+      });
+      showToast(`“${product.name}” fue eliminado del inventario`, 'success');
+    },
+    [products, session.email, showToast]
+  );
+
   const handlePublishProduct = useCallback(
-    (newProduct: Product) => {
-      setProducts((prev) => [newProduct, ...prev]);
-      fetch(apiUrl('/api/products'), {
+    async (newProduct: Product) => {
+      const response = await fetch(apiUrl('/api/products'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newProduct),
-      }).catch(() => {
-        // Ignore network warning
       });
+      const result = await response.json() as { error?: string; product?: Product };
+      if (!response.ok) {
+        throw new Error(result.error || 'No se pudo guardar el producto en el catálogo.');
+      }
+      setProducts((prev) => [
+        result.product || newProduct,
+        ...prev.filter((product) => product.id !== newProduct.id),
+      ]);
       navigate('producer-inventory');
       showToast(`"${newProduct.name}" publicado en el mercado`);
     },
@@ -1036,97 +1298,105 @@ export default function App() {
   }, [session.firebaseUid, showToast]);
 
   const handleAdvanceOrderStatus = useCallback(
-    (orderId: string, nextStatus: OrderStatus) => {
-      let updatedTracking: OrderTracking | undefined;
-      setOrders((prev) =>
-        prev.map((o) => {
-          if (o.id !== orderId) return o;
-          if (o.tracking) {
-            const nextProg =
-              nextStatus === 'preparacion'
-                ? Math.max(o.tracking.progressPercent, 35)
-                : nextStatus === 'enviado'
-                ? Math.max(o.tracking.progressPercent, 65)
-                : 100;
-            updatedTracking = {
-              ...o.tracking,
-              progressPercent: nextProg,
-              etaMinutes: nextStatus === 'completado' ? 0 : Math.max(5, Math.round(o.tracking.etaMinutes * 0.7)),
-              currentCheckpoint:
-                nextStatus === 'preparacion'
-                  ? 'Preparando cosecha fresca en finca'
-                  : nextStatus === 'enviado'
-                  ? 'Flete en ruta hacia tu dirección'
-                  : 'Entregado en destino',
-              updatedAt: 'Ahora mismo',
-            };
-          }
-          return {
-            ...o,
-            status: nextStatus,
-            tracking: updatedTracking || o.tracking,
-          };
-        })
-      );
-
-      if (wsRef.current?.readyState === WebSocket.OPEN && updatedTracking) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'tracking:update',
-            orderId,
-            tracking: updatedTracking,
-            status: nextStatus,
-          })
-        );
+    async (orderId: string, nextStatus: OrderStatus) => {
+      const order = orders.find((entry) => entry.id === orderId);
+      if (!order?.tracking) {
+        throw new Error('No se encontró el seguimiento del pedido.');
+      }
+      if (
+        nextStatus === 'preparacion' &&
+        order.deliveryMethod === 'domicilio' &&
+        (!order.tracking.driverName.trim() || !order.tracking.driverPhone.trim())
+      ) {
+        throw new Error('Asigna un conductor registrado antes de aceptar este pedido.');
       }
 
+      const nextProgress =
+        nextStatus === 'preparacion'
+          ? Math.max(order.tracking.progressPercent, 35)
+          : nextStatus === 'enviado'
+            ? Math.max(order.tracking.progressPercent, 65)
+            : 100;
+      const tracking: OrderTracking = {
+        ...order.tracking,
+        progressPercent: nextProgress,
+        etaMinutes:
+          nextStatus === 'completado'
+            ? 0
+            : Math.max(5, Math.round(order.tracking.etaMinutes * 0.7)),
+        currentCheckpoint:
+          nextStatus === 'preparacion'
+            ? 'Preparando cosecha fresca en finca'
+            : nextStatus === 'enviado'
+              ? 'Flete en ruta hacia tu dirección'
+              : 'Entregado en destino',
+        updatedAt: new Date().toISOString(),
+      };
+      const response = await fetch(apiUrl(`/api/orders/${orderId}/tracking`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tracking, status: nextStatus }),
+      });
+      const result = await response.json() as {
+        error?: string;
+        tracking?: OrderTracking;
+        status?: OrderStatus;
+      };
+      if (!response.ok) {
+        throw new Error(result.error || 'No se pudo actualizar el estado del pedido.');
+      }
+
+      setOrders((current) =>
+        current.map((entry) =>
+          entry.id === orderId
+            ? {
+                ...entry,
+                status: result.status || nextStatus,
+                tracking: result.tracking || tracking,
+              }
+            : entry
+        )
+      );
       const label =
         nextStatus === 'preparacion'
           ? 'En preparación'
           : nextStatus === 'enviado'
-          ? 'Enviado'
-          : 'Completado';
+            ? 'Enviado'
+            : 'Completado';
       showToast(`Pedido #${orderId} actualizado a: ${label}`);
     },
-    [showToast]
+    [orders, showToast]
   );
 
   const handleUpdateTracking = useCallback(
-    (orderId: string, tracking: OrderTracking, nextStatus?: OrderStatus) => {
-      setOrders((prev) =>
-        prev.map((o) =>
-          o.id === orderId
+    async (orderId: string, tracking: OrderTracking, nextStatus?: OrderStatus) => {
+      const response = await fetch(apiUrl(`/api/orders/${orderId}/tracking`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tracking, status: nextStatus }),
+      });
+      const result = await response.json() as {
+        error?: string;
+        tracking?: OrderTracking;
+        status?: OrderStatus;
+      };
+      if (!response.ok) {
+        throw new Error(result.error || 'No se pudo guardar el seguimiento del pedido.');
+      }
+      setOrders((current) =>
+        current.map((entry) =>
+          entry.id === orderId
             ? {
-                ...o,
-                status: nextStatus || o.status,
-                tracking,
-                estimatedDelivery:
-                  tracking.etaMinutes === 0
-                    ? 'Entregado en destino'
-                    : `En ruta · Llega en ${tracking.etaMinutes} min`,
+                ...entry,
+                status: result.status || entry.status,
+                tracking: result.tracking || tracking,
+                estimatedDelivery: tracking.etaMinutes > 0
+                  ? `En ruta · Llega en ${tracking.etaMinutes} min`
+                  : entry.estimatedDelivery,
               }
-            : o
+            : entry
         )
       );
-
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'tracking:update',
-            orderId,
-            tracking,
-            status: nextStatus,
-          })
-        );
-      } else {
-        fetch(apiUrl(`/api/orders/${orderId}/tracking`), {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ tracking, status: nextStatus }),
-        }).catch(() => {
-          // Ignore network warning
-        });
-      }
     },
     []
   );
@@ -1345,7 +1615,7 @@ export default function App() {
   );
 
   const selectedProduct = products.find((p) => p.id === selectedProductId);
-  const producerDirectory = buildProducerDirectory(products);
+  const producerDirectory = buildProducerDirectory(products, session);
   const selectedProducer = selectedProduct
     ? producerDirectory.find((producer) => producer.id === selectedProduct.producerId)
     : undefined;
@@ -1387,6 +1657,7 @@ export default function App() {
           <ExploreCatalogView
             key={`${exploreCategory}-${exploreSearch}`}
             products={products}
+            producers={producerDirectory}
             favorites={favorites}
             initialCategory={exploreCategory}
             initialSearch={exploreSearch}
@@ -1447,9 +1718,11 @@ export default function App() {
         {currentView === 'order-success' && lastOrder && (
           <OrderSuccessView
             order={lastOrder}
+            orderCount={lastOrderCount}
+            totalAmount={lastOrderTotal}
             onTrackOrder={handleTrackOrder}
-            onViewOrders={() => navigate('buyer-orders')}
-            onContinueShopping={() => navigate('explore')}
+            onViewOrders={() => navigateFromOrderSuccess('buyer-orders')}
+            onContinueShopping={() => navigateFromOrderSuccess('explore')}
             onViewInvoice={(ord) => setInvoiceModalOrder(ord)}
           />
         )}
@@ -1457,6 +1730,11 @@ export default function App() {
         {currentView === 'order-tracking' && trackedOrder && (
           <OrderTrackingView
             order={trackedOrder}
+            producer={producerDirectory.find(
+              (producer) =>
+                producer.id ===
+                (trackedOrder.producerId || trackedOrder.tracking?.producerId)
+            )}
             onOpenChat={handleOpenChatForOrder}
           />
         )}
@@ -1540,17 +1818,21 @@ export default function App() {
           <ProducerDashboardView
             session={session}
             products={products}
-            orders={orders}
+            orders={producerOrders}
             onNavigate={navigate}
           />
         )}
 
         {currentView === 'producer-inventory' && (
           <ProducerInventoryView
-            products={products}
+            products={products.filter(
+              (product) =>
+                product.producerId === `producer:${session.email.trim().toLowerCase()}`
+            )}
             onUpdateStock={handleUpdateStock}
             onUpdatePrice={handleUpdatePrice}
             onTogglePause={handleTogglePause}
+            onDeleteProduct={handleDeleteProduct}
             onGoToPublish={() => navigate('producer-publish')}
           />
         )}
@@ -1566,11 +1848,13 @@ export default function App() {
 
         {currentView === 'producer-orders' && (
           <ProducerOrdersView
-            orders={orders}
+            orders={producerOrders}
+            drivers={session.drivers}
             onAdvanceOrderStatus={handleAdvanceOrderStatus}
             onChatWithBuyer={handleOpenChatForOrder}
             onTrackOrder={handleTrackOrder}
             onUpdateTracking={handleUpdateTracking}
+            onGoToProfile={() => navigate('profile')}
             onViewInvoice={(ord) => setInvoiceModalOrder(ord)}
           />
         )}
@@ -1578,7 +1862,7 @@ export default function App() {
         {currentView === 'producer-analytics' && (
           <ProducerAnalyticsView
             products={products}
-            orders={orders}
+            orders={producerOrders}
             onExportSuccess={(msg) => showToast(msg, 'success')}
           />
         )}

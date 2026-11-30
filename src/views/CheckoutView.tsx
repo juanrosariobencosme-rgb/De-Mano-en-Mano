@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -26,18 +26,34 @@ import {
   Order,
   PaymentMethod,
   Product,
+  ProducerTransferAccount,
   UserSession,
 } from '../types';
 import { formatCurrency } from '../utils/format';
 import { MediaCard } from '../components/MediaCard';
+import { apiUrl } from '../utils/api';
+import { getDrivingDistanceKm } from '../utils/routing';
+import { getWarrantyPolicyDescription } from '../utils/warranty';
+
+const FREIGHT_RATE_PER_KM = 75;
+
+type RouteQuoteState =
+  | { status: 'loading' }
+  | { status: 'ready'; distanceKm: number }
+  | { status: 'error'; message: string };
 
 interface CheckoutViewProps {
   cart: CartItem[];
   products: Product[];
   session: UserSession;
   onBackToCart: () => void;
-  onPlaceOrder: (order: Order) => void;
+  onPlaceOrder: (orders: Order[]) => Promise<void>;
 }
+
+type TransferAccountState =
+  | { status: 'loading' }
+  | { status: 'ready'; account: ProducerTransferAccount | null }
+  | { status: 'error'; message: string };
 
 function parseSessionProvince(loc: string): { province: string; municipality: string } {
   const parts = loc.split(',').map((s) => s.trim());
@@ -83,9 +99,14 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   };
   const [address, setAddress] = useState('');
   const [referencePoint, setReferencePoint] = useState('');
-  const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>('domicilio');
-  const paymentMethod: PaymentMethod = 'contra_entrega';
+  const [deliveryMethodByProducer, setDeliveryMethodByProducer] = useState<
+    Record<string, DeliveryMethod>
+  >({});
+  const [routeQuotes, setRouteQuotes] = useState<Record<string, RouteQuoteState>>({});
+  const [warrantyConsent, setWarrantyConsent] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('contra_entrega');
   const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const lineItems = useMemo(() => {
     return cart
@@ -102,8 +123,209 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   }, [cart, products]);
 
   const subtotal = lineItems.reduce((sum, item) => sum + item.subtotal, 0);
-  const deliveryCost = deliveryMethod === 'domicilio' ? 150 : 0;
-  const total = subtotal + deliveryCost;
+  const checkoutProducers = useMemo(() => {
+    const producerMap = new Map<
+      string,
+      { id: string; name: string; farmName: string; hasFreight: boolean }
+    >();
+    lineItems.forEach(({ product }) => {
+      const current = producerMap.get(product.producerId);
+      producerMap.set(product.producerId, {
+        id: product.producerId,
+        name: product.producerName,
+        farmName: product.farmName,
+        hasFreight: (current?.hasFreight ?? true) && product.producerHasFreight === true,
+      });
+    });
+    return [...producerMap.values()];
+  }, [lineItems]);
+  const hasDeliveryByProducer = useMemo(
+    () => Object.fromEntries(checkoutProducers.map((producer) => [producer.id, producer.hasFreight])),
+    [checkoutProducers]
+  );
+  const deliveryMethodForProducer = (producerId: string): DeliveryMethod =>
+    deliveryMethodByProducer[producerId] ||
+    (hasDeliveryByProducer[producerId] ? 'domicilio' : 'retiro');
+  const hasHomeDelivery = checkoutProducers.some(
+    (producer) => deliveryMethodForProducer(producer.id) === 'domicilio'
+  );
+  const canPayOnDelivery = checkoutProducers.length > 0 && checkoutProducers.every(
+    (producer) =>
+      producer.hasFreight && deliveryMethodForProducer(producer.id) === 'domicilio'
+  );
+  const hasWarrantyPolicies = lineItems.some(({ product }) => Boolean(product.warrantyPolicy));
+  const deliveryCostByProducer = useMemo(
+    () =>
+      Object.fromEntries(
+        checkoutProducers.map((producer) => {
+          const route = routeQuotes[producer.id];
+          const billableDistanceKm =
+            route?.status === 'ready'
+              ? Math.round(route.distanceKm * 100) / 100
+              : 0;
+          const cost =
+            producer.hasFreight &&
+            deliveryMethodForProducer(producer.id) === 'domicilio' &&
+            route?.status === 'ready'
+              ? Math.round(billableDistanceKm * FREIGHT_RATE_PER_KM)
+              : 0;
+          return [producer.id, cost];
+        })
+      ),
+    [checkoutProducers, deliveryMethodByProducer, routeQuotes, hasDeliveryByProducer]
+  );
+  const deliveryCost = Object.values(deliveryCostByProducer).reduce(
+    (sum, cost) => sum + cost,
+    0
+  );
+  const warrantyFeeByProducer = useMemo(
+    () =>
+      Object.fromEntries(
+        checkoutProducers.map((producer) => {
+          const fee = lineItems
+            .filter(
+              ({ product }) =>
+                product.producerId === producer.id &&
+                product.warrantyPolicy === 'protection_fee_7_percent'
+            )
+            .reduce((sum, item) => sum + item.subtotal * 0.07, 0);
+          return [producer.id, Math.round(fee)];
+        })
+      ),
+    [checkoutProducers, lineItems]
+  );
+  const warrantyFee = Object.values(warrantyFeeByProducer).reduce(
+    (sum, fee) => sum + fee,
+    0
+  );
+  const total = subtotal + deliveryCost + warrantyFee;
+  const [transferAccounts, setTransferAccounts] = useState<
+    Record<string, TransferAccountState>
+  >({});
+
+  useEffect(() => {
+    setDeliveryMethodByProducer((current) =>
+      Object.fromEntries(
+        checkoutProducers.map((producer) => [
+          producer.id,
+          producer.hasFreight
+            ? current[producer.id] || 'domicilio'
+            : 'retiro',
+        ])
+      )
+    );
+  }, [checkoutProducers]);
+
+  useEffect(() => {
+    if (canPayOnDelivery || paymentMethod !== 'contra_entrega') return;
+    setPaymentMethod('transferencia');
+  }, [canPayOnDelivery, paymentMethod]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const producersNeedingRoutes = checkoutProducers.filter(
+      (producer) =>
+        producer.hasFreight &&
+        deliveryMethodForProducer(producer.id) === 'domicilio'
+    );
+
+    if (producersNeedingRoutes.length === 0) {
+      setRouteQuotes({});
+      return () => controller.abort();
+    }
+
+    setRouteQuotes((current) => ({
+      ...current,
+      ...Object.fromEntries(
+        producersNeedingRoutes.map((producer) => [producer.id, { status: 'loading' }])
+      ),
+    }));
+
+    Promise.all(
+      producersNeedingRoutes.map(async (producer) => {
+        const product = lineItems.find(
+          (item) => item.product.producerId === producer.id
+        )?.product;
+        if (!product) {
+          return [producer.id, {
+            status: 'error',
+            message: 'No se encontró el origen de esta finca.',
+          }] as const;
+        }
+        try {
+          const origin = getLocationCoords(
+            product.province,
+            product.location.split(',')[0]?.trim()
+          );
+          const destination = getLocationCoords(province, municipality);
+          const distanceKm = await getDrivingDistanceKm(origin, destination, controller.signal);
+          return [producer.id, { status: 'ready', distanceKm }] as const;
+        } catch (error: unknown) {
+          return [producer.id, {
+            status: 'error',
+            message: error instanceof Error
+              ? error.message
+              : 'No se pudo calcular la distancia del flete.',
+          }] as const;
+        }
+      })
+    ).then((entries) => {
+      if (!controller.signal.aborted) {
+        setRouteQuotes(Object.fromEntries(entries));
+      }
+    });
+
+    return () => controller.abort();
+  }, [
+    checkoutProducers,
+    deliveryMethodByProducer,
+    lineItems,
+    municipality,
+    province,
+    hasDeliveryByProducer,
+  ]);
+
+  useEffect(() => {
+    if (paymentMethod !== 'transferencia') {
+      setTransferAccounts({});
+      return;
+    }
+
+    const controller = new AbortController();
+    setTransferAccounts(Object.fromEntries(
+      checkoutProducers.map((producer) => [producer.id, { status: 'loading' }])
+    ));
+
+    Promise.all(checkoutProducers.map(async (producer) => {
+      try {
+        const response = await fetch(
+          apiUrl(`/api/producers/${encodeURIComponent(producer.id)}/transfer-account`),
+          { signal: controller.signal }
+        );
+        if (!response.ok) {
+          throw new Error('No se pudieron cargar los datos bancarios.');
+        }
+        const result = await response.json() as { account: ProducerTransferAccount | null };
+        return [producer.id, { status: 'ready', account: result.account }] as const;
+      } catch (error: unknown) {
+        return [
+          producer.id,
+          {
+            status: 'error',
+            message: error instanceof Error
+              ? error.message
+              : 'No se pudieron cargar los datos bancarios.',
+          },
+        ] as const;
+      }
+    })).then((entries) => {
+      if (!controller.signal.aborted) {
+        setTransferAccounts(Object.fromEntries(entries));
+      }
+    });
+
+    return () => controller.abort();
+  }, [paymentMethod, checkoutProducers]);
 
   const steps = [
     { num: 1, label: 'Entrega' },
@@ -112,8 +334,9 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     { num: 4, label: 'Resumen' },
   ] as const;
 
-  const nextButtonLabel =
-    step === 1
+  const nextButtonLabel = isSubmitting
+    ? 'Confirmando pedido...'
+    : step === 1
       ? 'Continuar al método'
       : step === 2
       ? 'Continuar al pago'
@@ -123,14 +346,76 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
 
   const paymentLabels: Record<PaymentMethod, string> = {
     contra_entrega: 'Pago contra entrega en efectivo',
-    transferencia: 'Transferencia bancaria',
-    tarjeta: 'Tarjeta',
+    transferencia: 'Transferencia bancaria (datos por coordinar)',
+    tarjeta: 'Tarjeta (cobro por coordinar)',
+    credito: 'Pago a crédito (acordado con el productor)',
   };
+  const paymentOptions = [
+    {
+      value: 'contra_entrega' as const,
+      label: 'Pago contra entrega',
+      description: 'Paga en efectivo al recibir tu pedido.',
+      icon: Handshake,
+    },
+    {
+      value: 'transferencia' as const,
+      label: 'Transferencia bancaria',
+      description: 'El productor te compartirá sus datos bancarios para completar el pago.',
+      icon: Building2,
+    },
+    {
+      value: 'tarjeta' as const,
+      label: 'Tarjeta',
+      description: 'Coordina el cobro con el productor. La app todavía no procesa pagos con tarjeta.',
+      icon: CreditCard,
+    },
+    {
+      value: 'credito' as const,
+      label: 'A crédito',
+      description: 'Sujeto a la aprobación y condiciones acordadas directamente con el productor.',
+      icon: CreditCard,
+    },
+  ].filter((option) => option.value !== 'contra_entrega' || canPayOnDelivery);
+  const transferAccountDetails = checkoutProducers.map((producer) => {
+    const state = transferAccounts[producer.id];
+    return (
+      <div key={producer.id} className="rounded-xl bg-surface-container-low p-3.5">
+        <p className="text-sm font-semibold text-on-surface">{producer.farmName}</p>
+        {state?.status === 'loading' || !state ? (
+          <p className="mt-1 text-xs text-on-surface-variant">Cargando datos bancarios…</p>
+        ) : state.status === 'error' ? (
+          <p role="alert" className="mt-1 text-xs text-error">{state.message}</p>
+        ) : state.account ? (
+          <dl className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-xs">
+            <div><dt className="text-on-surface-variant">Banco</dt><dd className="font-semibold text-on-surface">{state.account.bankName}</dd></div>
+            <div><dt className="text-on-surface-variant">Tipo de cuenta</dt><dd className="font-semibold text-on-surface">{state.account.accountType === 'ahorro' ? 'Ahorros' : 'Corriente'}</dd></div>
+            <div><dt className="text-on-surface-variant">Titular</dt><dd className="font-semibold text-on-surface">{state.account.accountHolder}</dd></div>
+            <div><dt className="text-on-surface-variant">Número de cuenta</dt><dd className="font-semibold text-on-surface select-all">{state.account.accountNumber}</dd></div>
+          </dl>
+        ) : (
+          <p className="mt-1 text-xs text-error">
+            El productor todavía no ha registrado una cuenta. Elige otro método de pago o comunícate con la finca.
+          </p>
+        )}
+      </div>
+    );
+  });
 
-  const handleNext = () => {
+  const handleNext = async () => {
+    if (isSubmitting) return;
     if (step === 1) {
-      if (!fullName.trim() || !phone.trim() || !address.trim() || !province || !municipality) {
-        setFormError('Completa tu nombre, teléfono, dirección, provincia y municipio para continuar.');
+      if (
+        !fullName.trim() ||
+        !phone.trim() ||
+        (hasHomeDelivery && !address.trim()) ||
+        !province ||
+        !municipality
+      ) {
+        setFormError(
+          hasHomeDelivery
+            ? 'Completa tu nombre, teléfono, dirección, provincia y municipio para continuar.'
+            : 'Completa tu nombre, teléfono, provincia y municipio para continuar.'
+        );
         return;
       }
       setFormError(null);
@@ -138,11 +423,41 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       return;
     }
     if (step === 2) {
+      const routeError = checkoutProducers.find((producer) => {
+        if (deliveryMethodForProducer(producer.id) !== 'domicilio') return false;
+        return routeQuotes[producer.id]?.status !== 'ready';
+      });
+      if (routeError) {
+        const quote = routeQuotes[routeError.id];
+        setFormError(
+          quote?.status === 'error'
+            ? quote.message
+            : 'Espera a que se calcule la distancia de cada finca para continuar.'
+        );
+        return;
+      }
+      setFormError(null);
       setStep(3);
       return;
     }
     if (step === 3) {
       setStep(4);
+      return;
+    }
+    if (
+      paymentMethod === 'transferencia' &&
+      checkoutProducers.some((producer) => {
+        const state = transferAccounts[producer.id];
+        return state?.status !== 'ready' || !state.account;
+      })
+    ) {
+      setFormError('No puedes confirmar una transferencia hasta que carguen las cuentas bancarias de todos los productores.');
+      setStep(3);
+      return;
+    }
+    if (hasWarrantyPolicies && !warrantyConsent) {
+      setFormError('Debes aceptar las condiciones de garantía de los productos para continuar.');
+      setStep(3);
       return;
     }
 
@@ -169,72 +484,113 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       .join('')
       .toUpperCase();
 
-    const orderId = `MM-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-    const firstProduct = lineItems[0]?.product;
-    if (!firstProduct) {
+    if (lineItems.length === 0) {
       setFormError('No hay productos válidos para crear el pedido.');
       return;
     }
-    const origCoords = getLocationCoords(
-      firstProduct.province,
-      firstProduct.location.split(',')[0]?.trim()
-    );
     const destCoords = getLocationCoords(province, municipality);
+    const now = new Date().toISOString();
+    const newOrders: Order[] = checkoutProducers.map((producer) => {
+      const producerItems = lineItems.filter(
+        ({ product }) => product.producerId === producer.id
+      );
+      const firstProduct = producerItems[0].product;
+      const orderId = `MM-${crypto.randomUUID().toUpperCase()}`;
+      const producerSubtotal = producerItems.reduce(
+        (sum, item) => sum + item.subtotal,
+        0
+      );
+      const routeQuote = routeQuotes[producer.id];
+      const originCoords = getLocationCoords(
+        firstProduct.province,
+        firstProduct.location.split(',')[0]?.trim()
+      );
 
-    const newOrder: Order = {
-      id: orderId,
-      createdAt: new Date().toISOString(),
-      createdAtLabel: 'Ahora mismo',
-      status: 'nuevo',
-      producerId: firstProduct.producerId,
-      buyerName: fullName.trim(),
-      buyerEmail: session.email,
-      buyerInitials: initials,
-      buyerPhone: phone.trim(),
-      buyerAddress:
-        deliveryMethod === 'domicilio'
-          ? address.trim()
-          : 'Retiro coordinado con el productor',
-      province,
-      municipality,
-      referencePoint: referencePoint.trim(),
-      deliveryMethod,
-      paymentMethod,
-      deliveryCost,
-      subtotal,
-      total,
-      estimatedDelivery: 'Pendiente de confirmación del productor',
-      tracking: {
-        orderId,
-        producerId: firstProduct.producerId,
-        originName: firstProduct.farmName,
-        originLocation: firstProduct.location,
-        originCoords: origCoords,
-        destinationCoords: destCoords,
-        currentCoords: origCoords,
-        progressPercent: 0,
-        etaMinutes: 0,
-        distanceKm: 0,
-        driverName: '',
-        driverPhone: '',
-        vehicleLabel: 'Pendiente de confirmación',
-        currentCheckpoint: 'Esperando confirmación del productor',
-        updatedAt: new Date().toISOString(),
-      },
-      items: lineItems.map(({ product, quantity, subtotal: itemSub }) => ({
-        productId: product.id,
-        productName: product.name,
-        producerName: product.producerName,
-        quantity,
-        unit: product.unit,
-        unitPrice: product.price,
-        subtotal: itemSub,
-        imageUrl: product.imageUrl,
-        illustration: product.illustration,
-      })),
-    };
+      return {
+        id: orderId,
+        createdAt: now,
+        createdAtLabel: 'Ahora mismo',
+        status: 'nuevo',
+        producerId: producer.id,
+        buyerName: fullName.trim(),
+        buyerEmail: session.email,
+        buyerInitials: initials,
+        buyerPhone: phone.trim(),
+        buyerAddress:
+          deliveryMethodForProducer(producer.id) === 'domicilio'
+            ? address.trim()
+            : `Retiro coordinado en ${producer.farmName}`,
+        province,
+        municipality,
+        referencePoint: referencePoint.trim(),
+        deliveryMethod: deliveryMethodForProducer(producer.id),
+        paymentMethod,
+        deliveryCost: deliveryCostByProducer[producer.id] || 0,
+        deliveryDistanceKm:
+          routeQuote?.status === 'ready'
+            ? Number(routeQuote.distanceKm.toFixed(2))
+            : 0,
+        freightRatePerKm:
+          deliveryMethodForProducer(producer.id) === 'domicilio'
+            ? FREIGHT_RATE_PER_KM
+            : 0,
+        subtotal: producerSubtotal,
+        warrantyFee: warrantyFeeByProducer[producer.id] || 0,
+        total:
+          producerSubtotal +
+          (deliveryCostByProducer[producer.id] || 0) +
+          (warrantyFeeByProducer[producer.id] || 0),
+        warrantyConsentAcceptedAt: hasWarrantyPolicies ? now : undefined,
+        estimatedDelivery: 'Pendiente de confirmación del productor',
+        tracking: {
+          orderId,
+          producerId: producer.id,
+          originName: firstProduct.farmName,
+          originLocation: firstProduct.location,
+          originCoords,
+          destinationCoords:
+            deliveryMethodForProducer(producer.id) === 'domicilio'
+              ? destCoords
+              : originCoords,
+          currentCoords: originCoords,
+          progressPercent: 0,
+          etaMinutes: 0,
+          distanceKm: 0,
+          driverName: '',
+          driverPhone: '',
+          vehicleLabel: 'Pendiente de confirmación',
+          currentCheckpoint: 'Esperando confirmación del productor',
+          updatedAt: now,
+        },
+        items: producerItems.map(({ product, quantity, subtotal: itemSub }) => ({
+          productId: product.id,
+          productName: product.name,
+          producerName: product.producerName,
+          quantity,
+          unit: product.unit,
+          unitPrice: product.price,
+          subtotal: itemSub,
+          imageUrl: product.imageUrl,
+          illustration: product.illustration,
+          warrantyPolicy: product.warrantyPolicy,
+          warrantyCustomTerms: product.warrantyCustomTerms,
+        })),
+      };
+    });
 
-    onPlaceOrder(newOrder);
+    setIsSubmitting(true);
+    setFormError(null);
+    try {
+      await onPlaceOrder(newOrders);
+    } catch (error) {
+      setFormError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo confirmar el pedido. Comprueba tu conexión e inténtalo de nuevo.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -380,6 +736,8 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             </div>
           </div>
 
+          {hasHomeDelivery && (
+          <>
           <div className="flex flex-col gap-1.5">
             <label className="text-xs font-semibold text-on-surface">
               Dirección exacta
@@ -408,6 +766,8 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               className="bg-surface-container-low rounded-xl px-3.5 h-12 outline-none text-sm text-on-surface"
             />
           </div>
+          </>
+          )}
         </section>
       )}
 
@@ -421,61 +781,77 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             </h2>
           </div>
 
-          <label
-            className={`flex items-start gap-3.5 p-4 rounded-xl cursor-pointer transition-colors border ${
-              deliveryMethod === 'domicilio'
-                ? 'bg-light-green/30 border-leaf-green'
-                : 'bg-surface-container-low border-transparent'
-            }`}
-          >
-            <input
-              type="radio"
-              name="delivery_method"
-              checked={deliveryMethod === 'domicilio'}
-              onChange={() => setDeliveryMethod('domicilio')}
-              className="mt-1 accent-forest-green"
-            />
-            <div className="flex flex-col gap-0.5">
-              <span className="font-headline font-bold text-sm text-on-surface">
-                Envío a domicilio directo
-              </span>
-              <span className="text-xs text-on-surface-variant">
-                Recibe directo en la puerta de tu hogar u oficina en la ruta asignada.
-              </span>
-              <span className="text-xs text-forest-green font-bold mt-1 tabular-nums">
-                RD$ 150.00 · Entrega estimada mañana
-              </span>
-            </div>
-          </label>
-
-          <label
-            className={`flex items-start gap-3.5 p-4 rounded-xl cursor-pointer transition-colors border ${
-              deliveryMethod === 'retiro'
-                ? 'bg-light-green/30 border-leaf-green'
-                : 'bg-surface-container-low border-transparent'
-            }`}
-          >
-            <input
-              type="radio"
-              name="delivery_method"
-              checked={deliveryMethod === 'retiro'}
-              onChange={() => setDeliveryMethod('retiro')}
-              className="mt-1 accent-forest-green"
-            />
-              <div className="flex flex-col gap-0.5">
-                <span className="font-headline font-bold text-sm text-on-surface">
-                  Retiro en punto de entrega local
-                </span>
-                <span className="text-xs text-on-surface-variant">
-                  Pasa a retirar tu pedido sin costo por el centro de acopio comunitario.
-                </span>
-                <span className="text-xs text-forest-green font-bold mt-1">
-                  Gratis · Disponible de 9:00 AM a 5:00 PM
-                </span>
+          {checkoutProducers.map((producer) => {
+            const selectedMethod = deliveryMethodForProducer(producer.id);
+            const route = routeQuotes[producer.id];
+            const cost = deliveryCostByProducer[producer.id] || 0;
+            return (
+              <div
+                key={producer.id}
+                className="rounded-2xl border border-outline-variant/30 p-4 flex flex-col gap-3"
+              >
+                <h3 className="font-headline font-bold text-sm text-on-surface">
+                  {producer.farmName}
+                </h3>
+                {producer.hasFreight ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <label className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer ${
+                      selectedMethod === 'domicilio'
+                        ? 'bg-light-green/30 border-leaf-green'
+                        : 'bg-surface-container-low border-transparent'
+                    }`}>
+                      <input
+                        type="radio"
+                        name={`delivery_method_${producer.id}`}
+                        checked={selectedMethod === 'domicilio'}
+                        onChange={() => setDeliveryMethodByProducer((current) => ({
+                          ...current,
+                          [producer.id]: 'domicilio',
+                        }))}
+                        className="mt-1 accent-forest-green"
+                      />
+                      <span className="flex flex-col gap-1">
+                        <span className="font-semibold text-sm text-on-surface">A domicilio</span>
+                        <span className="text-xs text-on-surface-variant">
+                          {route?.status === 'ready'
+                            ? `Aprox. ${route.distanceKm.toFixed(1)} km · ${formatCurrency(cost)} (RD$${FREIGHT_RATE_PER_KM}/km)`
+                            : route?.status === 'error'
+                              ? route.message
+                              : 'Calculando ruta por carretera…'}
+                        </span>
+                      </span>
+                    </label>
+                    <label className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer ${
+                      selectedMethod === 'retiro'
+                        ? 'bg-light-green/30 border-leaf-green'
+                        : 'bg-surface-container-low border-transparent'
+                    }`}>
+                      <input
+                        type="radio"
+                        name={`delivery_method_${producer.id}`}
+                        checked={selectedMethod === 'retiro'}
+                        onChange={() => setDeliveryMethodByProducer((current) => ({
+                          ...current,
+                          [producer.id]: 'retiro',
+                        }))}
+                        className="mt-1 accent-forest-green"
+                      />
+                      <span className="flex flex-col gap-1">
+                        <span className="font-semibold text-sm text-on-surface">Retiro en finca</span>
+                        <span className="text-xs text-on-surface-variant">Sin costo de flete.</span>
+                      </span>
+                    </label>
+                  </div>
+                ) : (
+                  <div className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+                    Esta finca no ofrece flete. Solo puedes retirar el pedido en la finca.
+                  </div>
+                )}
               </div>
-            </label>
+            );
+          })}
 
-          {deliveryMethod === 'domicilio' && (
+          {hasHomeDelivery && (
             <div className="pt-2 border-t border-surface-container flex flex-col gap-2">
               <span className="text-xs font-semibold text-on-surface">
                 Horario preferido de entrega
@@ -519,19 +895,66 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             </h2>
           </div>
 
-          <div className="flex items-center gap-3.5 p-4 rounded-xl border bg-light-green/30 border-leaf-green">
-            <Handshake className="w-5 h-5 text-forest-green shrink-0" />
-            <div className="flex flex-col">
-              <span className="font-headline font-bold text-sm text-on-surface">
-                Pago contra entrega
-              </span>
-              <span className="text-xs text-on-surface-variant">
-                Paga en efectivo al recibir tu pedido en casa.
-              </span>
+          {paymentOptions.map(({ value, label, description, icon: Icon }) => (
+            <label
+              key={value}
+              className={`flex items-start gap-3.5 p-4 rounded-xl border cursor-pointer ${
+                paymentMethod === value
+                  ? 'bg-light-green/30 border-leaf-green'
+                  : 'bg-surface-container-low border-transparent'
+              }`}
+            >
+              <input
+                type="radio"
+                name="payment_method"
+                checked={paymentMethod === value}
+                  onChange={() => {
+                    setPaymentMethod(value);
+                    setFormError(null);
+                  }}
+                className="mt-1 accent-forest-green"
+              />
+              <Icon className="w-5 h-5 text-forest-green shrink-0" />
+              <div className="flex flex-col">
+                <span className="font-headline font-bold text-sm text-on-surface">{label}</span>
+                <span className="text-xs text-on-surface-variant">{description}</span>
+              </div>
+            </label>
+          ))}
+          {paymentMethod === 'transferencia' && (
+            <div className="flex flex-col gap-2">
+              {transferAccountDetails}
             </div>
-          </div>
+          )}
+          {!canPayOnDelivery && (
+            <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+              El pago contra entrega no está disponible porque al menos una finca no ofrece entrega a domicilio.
+            </p>
+          )}
+          {hasWarrantyPolicies && (
+            <div className="rounded-xl border border-outline-variant/30 p-4 flex flex-col gap-3">
+              <h3 className="font-semibold text-sm text-on-surface">Garantías de las fincas</h3>
+              {lineItems.filter(({ product }) => product.warrantyPolicy).map(({ product }) => (
+                <p key={product.id} className="text-sm text-on-surface-variant">
+                  <span className="font-semibold text-on-surface">{product.name} · {product.farmName}: </span>
+                  {getWarrantyPolicyDescription(product.warrantyPolicy, product.warrantyCustomTerms)}
+                </p>
+              ))}
+              <label className="flex items-start gap-3 rounded-xl bg-surface-container-low p-3 text-sm text-on-surface">
+                <input
+                  type="checkbox"
+                  checked={warrantyConsent}
+                  onChange={(event) => setWarrantyConsent(event.target.checked)}
+                  className="mt-1 h-5 w-5 accent-forest-green"
+                />
+                <span>
+                  He leído y acepto las condiciones de garantía indicadas para estos productos. Los reclamos se revisan con la finca; la app no ejecuta reembolsos automáticos.
+                </span>
+              </label>
+            </div>
+          )}
           <p className="text-xs text-on-surface-variant">
-            Actualmente no hay pasarela de pago con tarjeta ni cuentas bancarias configuradas.
+            La selección registra tu método preferido en el pedido. La app no captura datos de tarjeta ni ejecuta transferencias o financiamiento automático.
           </p>
         </section>
       )}
@@ -583,13 +1006,35 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               <span>{formatCurrency(subtotal)}</span>
             </div>
             <div className="flex justify-between text-on-surface-variant">
-              <span>
-                {deliveryMethod === 'domicilio'
-                  ? 'Entrega a domicilio'
-                  : 'Retiro en centro local'}
-              </span>
+              <span>Flete por finca</span>
               <span>{deliveryCost === 0 ? 'Gratis' : formatCurrency(deliveryCost)}</span>
             </div>
+            {checkoutProducers.map((producer) => {
+              const route = routeQuotes[producer.id];
+              return (
+                <div key={producer.id} className="flex justify-between gap-3 text-xs text-on-surface-variant">
+                  <span className="truncate">
+                    {producer.farmName} · {deliveryMethodForProducer(producer.id) === 'domicilio'
+                      ? route?.status === 'ready'
+                        ? `aprox. ${route.distanceKm.toFixed(1)} km`
+                        : 'ruta pendiente'
+                      : 'retiro en finca'}
+                  </span>
+                  <span className="shrink-0">
+                    {formatCurrency(deliveryCostByProducer[producer.id] || 0)}
+                  </span>
+                </div>
+              );
+            })}
+            {warrantyFee > 0 && (
+              <div className="flex justify-between text-on-surface-variant">
+                <span>Protección seleccionada por la finca</span>
+                <span>{formatCurrency(warrantyFee)}</span>
+              </div>
+            )}
+            <p className="text-xs text-on-surface-variant">
+              La distancia es una estimación por carretera entre los centros de los municipios. Se crearán pedidos separados por finca.
+            </p>
             <div className="flex justify-between text-lg font-headline font-bold text-forest-green pt-1">
               <span>Total a pagar</span>
               <span>{formatCurrency(total)}</span>
@@ -604,6 +1049,12 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                 {fullName} · {municipality}, {province} · {paymentLabels[paymentMethod]}
               </p>
             </div>
+            {paymentMethod === 'transferencia' && (
+              <div className="flex flex-col gap-2">
+                <h3 className="text-sm font-semibold text-on-surface">Datos para transferir</h3>
+                {transferAccountDetails}
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -622,7 +1073,8 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         <button
           type="button"
           onClick={handleNext}
-          className={`flex-1 py-3 px-5 rounded-xl text-pure-white font-headline text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer ${
+          disabled={isSubmitting}
+          className={`flex-1 py-3 px-5 rounded-xl text-pure-white font-headline text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
             step === 4
               ? 'bg-warm-orange hover:opacity-95'
               : 'bg-forest-green hover:bg-primary'

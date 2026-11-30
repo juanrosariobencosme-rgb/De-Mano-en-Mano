@@ -15,15 +15,18 @@ import {
   Truck,
   X,
 } from 'lucide-react';
-import { Order, OrderStatus } from '../types';
+import { Driver, Order, OrderStatus, PaymentMethod } from '../types';
 import { formatCurrencyCompact } from '../utils/format';
+import { WhatsAppIcon } from '../components/WhatsAppIcon';
 
 interface ProducerOrdersViewProps {
   orders: Order[];
-  onAdvanceOrderStatus: (orderId: string, nextStatus: OrderStatus) => void;
+  drivers?: Driver[];
+  onAdvanceOrderStatus: (orderId: string, nextStatus: OrderStatus) => Promise<void>;
   onChatWithBuyer: (order: Order) => void;
   onTrackOrder: (orderId: string) => void;
-  onUpdateTracking: (orderId: string, tracking: NonNullable<Order['tracking']>) => void;
+  onUpdateTracking: (orderId: string, tracking: NonNullable<Order['tracking']>) => Promise<void>;
+  onGoToProfile: () => void;
   onViewInvoice?: (order: Order) => void;
 }
 
@@ -35,12 +38,26 @@ const TABS: { id: OrderStatus; label: string }[] = [
   { id: 'cancelado', label: 'Cancelados' },
 ];
 
+const PAYMENT_LABELS: Record<PaymentMethod, string> = {
+  contra_entrega: 'Contra entrega',
+  transferencia: 'Transferencia',
+  tarjeta: 'Tarjeta',
+  credito: 'A crédito',
+};
+
+function whatsappUrl(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  return `https://wa.me/${digits.length === 10 ? `1${digits}` : digits}`;
+}
+
 export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
   orders,
+  drivers = [],
   onAdvanceOrderStatus,
   onChatWithBuyer,
   onTrackOrder,
   onUpdateTracking,
+  onGoToProfile,
   onViewInvoice,
 }) => {
   const [activeTab, setActiveTab] = useState<OrderStatus>('nuevo');
@@ -48,6 +65,9 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [sharingOrderId, setSharingOrderId] = useState<string | null>(null);
   const [locationError, setLocationError] = useState('');
+  const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
+  const [orderActionError, setOrderActionError] = useState('');
+  const [actionErrorOrderId, setActionErrorOrderId] = useState<string | null>(null);
   const stopWatchingRef = useRef<(() => void) | null>(null);
   const lastLocationSentAtRef = useRef(0);
   const latestOrdersRef = useRef(orders);
@@ -104,7 +124,7 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
           minute: '2-digit',
         });
 
-        onUpdateTracking(order.id, {
+        void onUpdateTracking(order.id, {
           ...order.tracking,
           currentCoords,
           progressPercent,
@@ -112,6 +132,12 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
           etaMinutes: Math.max(2, Math.round((remainingDistance / 35) * 60)),
           currentCheckpoint: 'Ubicación GPS compartida por el productor',
           updatedAt,
+        }).catch((error: unknown) => {
+          setLocationError(
+            error instanceof Error
+              ? error.message
+              : 'No se pudo guardar la ubicación compartida.'
+          );
         });
     };
     const showLocationError = (message?: string) => {
@@ -219,6 +245,49 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
   }, [orders]);
 
   const activeTotal = counts.nuevo + counts.preparacion + counts.enviado;
+  const registeredDrivers = drivers.filter((driver) => driver.name.trim() && driver.phone.trim());
+
+  const getAssignedDriver = (order: Order) =>
+    registeredDrivers.find((driver) => driver.phone === order.tracking?.driverPhone);
+
+  const assignDriver = async (order: Order, phone: string) => {
+    if (!order.tracking || order.status !== 'nuevo') return;
+    const driver = registeredDrivers.find((entry) => entry.phone === phone);
+    setPendingOrderId(order.id);
+    setOrderActionError('');
+    setActionErrorOrderId(null);
+    try {
+      await onUpdateTracking(order.id, {
+        ...order.tracking,
+        driverName: driver?.name || '',
+        driverPhone: driver?.phone || '',
+        vehicleLabel: driver?.vehicle || 'Vehículo pendiente de confirmar',
+        currentCheckpoint: driver
+          ? `Conductor asignado: ${driver.name}`
+          : 'Esperando asignación de conductor',
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (error: unknown) {
+      setOrderActionError(error instanceof Error ? error.message : 'No se pudo asignar el conductor.');
+      setActionErrorOrderId(order.id);
+    } finally {
+      setPendingOrderId(null);
+    }
+  };
+
+  const advanceOrder = async (orderId: string, nextStatus: OrderStatus) => {
+    setPendingOrderId(orderId);
+    setOrderActionError('');
+    setActionErrorOrderId(null);
+    try {
+      await onAdvanceOrderStatus(orderId, nextStatus);
+    } catch (error: unknown) {
+      setOrderActionError(error instanceof Error ? error.message : 'No se pudo actualizar el pedido.');
+      setActionErrorOrderId(orderId);
+    } finally {
+      setPendingOrderId(null);
+    }
+  };
 
   const filteredOrders = useMemo(() => {
     return orders
@@ -381,8 +450,96 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
                     >
                       <Phone className="w-4 h-4" />
                     </a>
+                    <a
+                      href={whatsappUrl(order.buyerPhone)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Escribir por WhatsApp a ${order.buyerName}`}
+                      className="w-9 h-9 rounded-full bg-light-green text-forest-green flex items-center justify-center hover:bg-secondary-container transition-colors"
+                    >
+                      <WhatsAppIcon className="w-4 h-4" />
+                    </a>
                   </div>
                 </div>
+
+                {order.deliveryMethod === 'domicilio' &&
+                  order.status !== 'cancelado' &&
+                  order.status !== 'completado' && (
+                  <section className="rounded-xl border border-leaf-green/25 bg-light-green/35 p-3.5 flex flex-col gap-2.5">
+                    <div className="flex items-center gap-2">
+                      <Truck className="w-4 h-4 text-forest-green" />
+                      <h3 className="text-sm font-semibold text-forest-green">
+                        Conductor de este pedido
+                      </h3>
+                    </div>
+                    {order.status !== 'nuevo' ? (
+                        <div className="flex flex-col">
+                          <span className="text-sm font-semibold text-on-surface">
+                            {getAssignedDriver(order)?.name || order.tracking?.driverName || 'Sin asignar'}
+                          </span>
+                          <span className="text-sm text-on-surface-variant">
+                            {getAssignedDriver(order)?.phone || order.tracking?.driverPhone || ''}
+                          </span>
+                          <span className="text-xs text-on-surface-variant">
+                            La asignación queda bloqueada después de aceptar el pedido.
+                          </span>
+                        </div>
+                    ) : order.tracking && registeredDrivers.length > 0 ? (
+                      <>
+                        <>
+                          <p className="text-xs text-on-surface-variant">
+                            {getAssignedDriver(order)
+                              ? `Asignado: ${getAssignedDriver(order)?.name}`
+                              : 'Este pedido todavía no tiene conductor asignado.'}
+                          </p>
+                          <label className="flex flex-col gap-1 text-xs font-semibold text-on-surface">
+                            Selecciona un conductor registrado
+                            <select
+                              value={getAssignedDriver(order)?.phone || ''}
+                              disabled={pendingOrderId === order.id}
+                              onChange={(event) => void assignDriver(order, event.target.value)}
+                              className="h-11 px-3 rounded-xl bg-pure-white text-sm font-normal border border-outline-variant/40"
+                            >
+                              <option value="">Selecciona un conductor</option>
+                              {registeredDrivers.map((driver) => (
+                                <option key={driver.id} value={driver.phone}>
+                                  {driver.name} · {driver.phone}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          {order.tracking.driverPhone && (
+                            <button
+                              type="button"
+                              disabled={pendingOrderId === order.id}
+                              onClick={() => void assignDriver(order, '')}
+                              className="self-start text-xs font-semibold text-forest-green underline cursor-pointer"
+                            >
+                              Quitar asignación
+                            </button>
+                          )}
+                        </>
+                      </>
+                    ) : registeredDrivers.length === 0 ? (
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <p className="text-xs text-on-surface-variant">
+                          No tienes conductores registrados para asignar este pedido.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={onGoToProfile}
+                          className="self-start rounded-lg bg-forest-green px-3 py-2 text-xs font-semibold text-pure-white cursor-pointer"
+                        >
+                          Registrar conductor
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-error">
+                        No se puede asignar el conductor porque este pedido no tiene datos de seguimiento.
+                      </p>
+                    )}
+                  </section>
+                )}
 
                 {/* Items */}
                 <div className="flex flex-col gap-1.5">
@@ -439,6 +596,12 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
                     </span>
                   </div>
                 </div>
+                <p className="text-xs text-on-surface-variant">
+                  Método de pago: <span className="font-semibold text-on-surface">{PAYMENT_LABELS[order.paymentMethod]}</span>
+                  {order.paymentMethod === 'transferencia' || order.paymentMethod === 'tarjeta'
+                    ? ' · Coordinar el cobro con el comprador'
+                    : ''}
+                </p>
 
                 {/* Actions */}
                 <div className="grid grid-cols-3 gap-2">
@@ -463,11 +626,18 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
                   {nextAction ? (
                     <button
                       type="button"
-                      onClick={() => onAdvanceOrderStatus(order.id, nextAction.next)}
-                      className="h-10 rounded-xl bg-primary text-pure-white text-xs font-semibold flex items-center justify-center gap-1 hover:bg-primary-container transition-colors cursor-pointer"
+                      disabled={
+                        pendingOrderId === order.id ||
+                        (nextAction.next === 'preparacion' &&
+                          order.deliveryMethod === 'domicilio' &&
+                          !getAssignedDriver(order) &&
+                          !order.tracking?.driverPhone)
+                      }
+                      onClick={() => void advanceOrder(order.id, nextAction.next)}
+                      className="h-11 rounded-xl bg-primary text-pure-white text-sm font-semibold flex items-center justify-center gap-1 hover:bg-primary-container transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{order.status === 'nuevo' ? 'Aceptar' : order.status === 'preparacion' ? 'Enviar' : 'Completar'}</span>
+                      <span>{pendingOrderId === order.id ? 'Guardando…' : order.status === 'nuevo' ? 'Aceptar' : order.status === 'preparacion' ? 'Enviar' : 'Completar'}</span>
                     </button>
                   ) : (
                     <div className="h-10 rounded-xl bg-light-green/60 text-leaf-green text-xs font-semibold flex items-center justify-center gap-1">
@@ -476,6 +646,9 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
                     </div>
                   )}
                 </div>
+                {orderActionError && actionErrorOrderId === order.id && (
+                  <p role="alert" className="text-sm text-error">{orderActionError}</p>
+                )}
                 {order.status === 'enviado' && (
                   <button
                     type="button"
@@ -542,6 +715,9 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
               <p className="text-xs text-on-surface-variant">
                 {selectedOrder.buyerAddress} · {selectedOrder.municipality},{' '}
                 {selectedOrder.province}
+              </p>
+              <p className="text-xs text-on-surface-variant">
+                Pago: {PAYMENT_LABELS[selectedOrder.paymentMethod]}
               </p>
               {selectedOrder.referencePoint && (
                 <p className="text-xs text-leaf-green">

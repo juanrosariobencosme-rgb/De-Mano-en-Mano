@@ -11,13 +11,14 @@ import {
   X,
 } from 'lucide-react';
 import { DR_PROVINCES, getMunicipalitiesByProvince } from '../data/dominicanLocations';
-import { Product, ProductCategory } from '../types';
+import { Producer, Product, ProductCategory } from '../types';
 import { formatCurrency } from '../utils/format';
 import { isProductAvailableForPurchase } from '../utils/productAvailability';
 import { MediaCard } from '../components/MediaCard';
 
 interface ExploreCatalogViewProps {
   products: Product[];
+  producers?: Producer[];
   favorites: string[];
   initialCategory?: ProductCategory | 'Todos';
   initialSearch?: string;
@@ -41,6 +42,7 @@ const CATEGORIES: { value: ProductCategory; label: string }[] = [
 
 export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
   products,
+  producers = [],
   favorites,
   initialCategory = 'Todos',
   initialSearch = '',
@@ -99,7 +101,10 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
         const q = search.toLowerCase();
         return (
           p.name.toLowerCase().includes(q) ||
+          p.varietyNote.toLowerCase().includes(q) ||
           p.producerName.toLowerCase().includes(q) ||
+          p.farmName.toLowerCase().includes(q) ||
+          p.description.toLowerCase().includes(q) ||
           p.location.toLowerCase().includes(q) ||
           p.category.toLowerCase().includes(q)
         );
@@ -225,6 +230,7 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
             const isFav = favorites.includes(product.id);
             const justAdded = addedId === product.id;
             const isAvailable = isProductAvailableForPurchase(product);
+            const producer = producers.find((entry) => entry.id === product.producerId);
             const unavailableLabel = product.paused
               ? 'Publicación en actualización'
               : product.stock === 0
@@ -290,9 +296,25 @@ export const ExploreCatalogView: React.FC<ExploreCatalogViewProps> = ({
                         {product.name}
                       </h3>
                     </button>
-                    <p className="text-xs text-on-surface-variant mt-0.5">
-                      Prod. {product.producerName}
+                    <p className="text-xs text-leaf-green mt-0.5 truncate">
+                      {product.varietyNote}
                     </p>
+                    <div className="flex items-center gap-1.5 mt-1 min-w-0">
+                      {producer?.avatarUrl ? (
+                        <img
+                          src={producer.avatarUrl}
+                          alt=""
+                          className="w-5 h-5 rounded-full object-cover shrink-0"
+                        />
+                      ) : (
+                        <span className="w-5 h-5 rounded-full bg-light-green text-forest-green text-[9px] font-bold flex items-center justify-center shrink-0">
+                          {product.producerName.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase()}
+                        </span>
+                      )}
+                      <p className="text-[11px] text-on-surface-variant truncate">
+                        {product.farmName} · {product.producerName}
+                      </p>
+                    </div>
                   </div>
 
                   <div>

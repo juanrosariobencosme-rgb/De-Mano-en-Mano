@@ -67,7 +67,22 @@ export interface Producer {
   hasFreight?: boolean;
   freightNote?: string;
   avatarUrl?: string;
+  drivers?: Driver[];
   initials: string;
+}
+
+export interface Driver {
+  id: string;
+  name: string;
+  phone: string;
+  vehicle?: string;
+}
+
+export interface ProducerTransferAccount {
+  bankName: string;
+  accountType: 'ahorro' | 'corriente';
+  accountHolder: string;
+  accountNumber: string;
 }
 
 export interface ProductReview {
@@ -90,6 +105,11 @@ export interface Product {
   maxStock: number;
   producerId: string;
   producerName: string;
+  producerPhone?: string;
+  producerAvatarUrl?: string;
+  producerDrivers?: Driver[];
+  producerHasFreight?: boolean;
+  producerFreightNote?: string;
   farmName: string;
   location: string;
   province: string;
@@ -102,6 +122,10 @@ export interface Product {
   imageUrl?: string;
   illustration: IllustrationKind;
   availability: 'inmediata' | 'programada';
+  warrantyPolicy?: WarrantyPolicy;
+  warrantyCustomTerms?: string;
+  producerWarrantyAcceptedAt?: string;
+  qualityAssessment?: ProductQualityAssessment;
   paused?: boolean;
   publishedAgo: string;
   soldCount?: number;
@@ -121,7 +145,21 @@ export type OrderStatus =
   | 'cancelado';
 
 export type DeliveryMethod = 'domicilio' | 'retiro';
-export type PaymentMethod = 'contra_entrega' | 'transferencia' | 'tarjeta';
+export type PaymentMethod = 'contra_entrega' | 'transferencia' | 'tarjeta' | 'credito';
+export type WarrantyPolicy =
+  | 'replace_up_to_7_percent_units'
+  | 'replace_all_verified_defects'
+  | 'refund_up_to_7_percent_total'
+  | 'protection_fee_7_percent'
+  | 'custom';
+export type ProductQualityGrade = 'alta' | 'buena' | 'regular' | 'mala';
+
+export interface ProductQualityAssessment {
+  grade: ProductQualityGrade;
+  reason: string;
+  scannedAt: string;
+  scanToken?: string;
+}
 
 export interface OrderItem {
   productId: string;
@@ -133,6 +171,8 @@ export interface OrderItem {
   subtotal: number;
   imageUrl?: string;
   illustration: IllustrationKind;
+  warrantyPolicy?: WarrantyPolicy;
+  warrantyCustomTerms?: string;
 }
 
 export interface LatLngPoint {
@@ -175,8 +215,12 @@ export interface Order {
   deliveryMethod: DeliveryMethod;
   paymentMethod: PaymentMethod;
   deliveryCost: number;
+  deliveryDistanceKm?: number;
+  freightRatePerKm?: number;
   subtotal: number;
+  warrantyFee?: number;
   total: number;
+  warrantyConsentAcceptedAt?: string;
   estimatedDelivery: string;
   items: OrderItem[];
   tracking?: OrderTracking;
@@ -224,6 +268,9 @@ export interface UserSession {
   farmName?: string;
   hasFreight?: boolean;
   freightNote?: string;
+  avatarUrl?: string;
+  drivers?: Driver[];
+  transferAccount?: ProducerTransferAccount;
 }
 
 export interface ToastNotification {

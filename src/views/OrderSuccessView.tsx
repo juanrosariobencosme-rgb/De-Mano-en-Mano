@@ -15,6 +15,8 @@ import { MediaCard } from '../components/MediaCard';
 
 interface OrderSuccessViewProps {
   order: Order;
+  orderCount?: number;
+  totalAmount?: number;
   onTrackOrder: (orderId: string) => void;
   onViewOrders: () => void;
   onContinueShopping: () => void;
@@ -23,6 +25,8 @@ interface OrderSuccessViewProps {
 
 export const OrderSuccessView: React.FC<OrderSuccessViewProps> = ({
   order,
+  orderCount = 1,
+  totalAmount,
   onTrackOrder,
   onViewOrders,
   onContinueShopping,
@@ -30,9 +34,11 @@ export const OrderSuccessView: React.FC<OrderSuccessViewProps> = ({
 }) => {
   const paymentText =
     order.paymentMethod === 'tarjeta'
-      ? 'Tarjeta'
+      ? 'Tarjeta (cobro por coordinar con el productor)'
       : order.paymentMethod === 'transferencia'
-      ? 'Transferencia bancaria'
+      ? 'Transferencia bancaria (datos por coordinar)'
+      : order.paymentMethod === 'credito'
+      ? 'Pago a crédito acordado con el productor'
       : 'Pago contra entrega';
 
   return (
@@ -52,10 +58,14 @@ export const OrderSuccessView: React.FC<OrderSuccessViewProps> = ({
           #{order.id}
         </span>
         <h1 className="text-2xl font-headline font-bold text-forest-green mt-1">
-          ¡Tu pedido ha sido realizado!
+          {orderCount > 1
+            ? '¡Tus pedidos han sido realizados!'
+            : '¡Tu pedido ha sido realizado!'}
         </h1>
         <p className="text-sm text-on-surface-variant max-w-sm">
-          Tu compra está en buenas manos. El agricultor local ya está preparando tu cosecha fresca.
+          {orderCount > 1
+            ? `Se crearon ${orderCount} pedidos independientes, uno por cada finca. Puedes consultar cada uno en Mis pedidos.`
+            : 'Tu compra está en buenas manos. El agricultor local ya está preparando tu cosecha fresca.'}
         </p>
       </div>
 
@@ -84,7 +94,7 @@ export const OrderSuccessView: React.FC<OrderSuccessViewProps> = ({
 
         <div className="flex flex-col gap-3">
           <span className="text-xs font-semibold text-on-surface-variant">
-            Resumen de productos
+            {orderCount > 1 ? 'Resumen del primer pedido' : 'Resumen de productos'}
           </span>
           {order.items.map((item) => (
             <div
@@ -128,10 +138,10 @@ export const OrderSuccessView: React.FC<OrderSuccessViewProps> = ({
           </div>
           <div className="flex items-center justify-between pt-1 tabular-nums">
             <span className="font-headline font-bold text-on-surface">
-              Total pagado
+              {orderCount > 1 ? 'Total de la compra' : 'Total del pedido'}
             </span>
             <span className="text-lg font-headline font-bold text-forest-green">
-              {formatCurrency(order.total)}
+              {formatCurrency(totalAmount ?? order.total)}
             </span>
           </div>
         </div>

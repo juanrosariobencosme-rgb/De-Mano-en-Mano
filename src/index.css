@@ -125,3 +125,26 @@
   box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
   font-size: 20px;
 }
+
+button,
+[role="button"] {
+  min-width: 44px;
+  min-height: 44px;
+  font-size: max(0.875rem, 1em);
+}
+
+a[href][class*="h-10"],
+a[href][class*="h-11"],
+a[href][class*="h-12"] {
+  min-height: 44px;
+  font-size: max(0.875rem, 1em);
+}
+
+button:focus-visible,
+a[href]:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid #2d6a4f;
+  outline-offset: 2px;
+}

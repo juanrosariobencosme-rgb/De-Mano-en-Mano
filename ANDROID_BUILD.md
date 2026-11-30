@@ -4,10 +4,12 @@ El proyecto ya incluye tanto la compilación web optimizada (`dist/`) con soport
 
 ## 1. Generar el APK o Android App Bundle (.aab) para tu página oficial o Google Play
 
-1. (Opcional) Si la app Android se conectará a un backend externo, define la URL pública antes de compilar:
+1. Para que pedidos, inventario compartido y el escáner de calidad funcionen en un APK instalado, define la URL HTTPS pública del backend antes de compilar:
    ```bash
    export VITE_API_BASE_URL="https://tu-dominio.com"
    ```
+   Sin esta URL, las llamadas API del APK intentarán usar el origen local de Capacitor y no podrán sincronizarse con otros usuarios.
+   Configura `GEMINI_API_KEY` únicamente como secreto del servidor para habilitar la revisión visual. No la pongas en una variable `VITE_*`, en el APK ni en GitHub. La app envía la foto del producto a Gemini solo al pulsar el botón de escaneo.
 2. Compila la aplicación web y sincroniza el proyecto Android:
    ```bash
    npm run build:android
@@ -28,6 +30,8 @@ El proyecto ya incluye tanto la compilación web optimizada (`dist/`) con soport
      cd android && ./gradlew bundleRelease
      ```
    - También puedes abrir la carpeta `android/` directamente en **Android Studio** ejecutando `npm run android:open`.
+
+En Windows PowerShell, usa `$env:VITE_API_BASE_URL="https://tu-dominio.com"`, ejecuta `npm run build:android` y después `.\gradlew.bat assembleDebug` dentro de `android\`.
 
 ## 2. Publicar o incrustar en tu página oficial
 

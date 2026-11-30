@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { Download, Printer, X } from 'lucide-react';
 import { Order } from '../types';
 import { formatCurrency } from '../utils/format';
+import { getWarrantyPolicyDescription } from '../utils/warranty';
 
 interface InvoiceModalProps {
   order: Order | null;
@@ -36,8 +37,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) =>
     order.paymentMethod === 'contra_entrega'
       ? 'PAGO CONTRA ENTREGA'
       : order.paymentMethod === 'transferencia'
-      ? 'TRANSFERENCIA BANCARIA'
-      : 'PAGO CON TARJETA';
+      ? 'TRANSFERENCIA (DATOS POR COORDINAR)'
+      : order.paymentMethod === 'credito'
+      ? 'PAGO A CRÉDITO'
+      : 'TARJETA (COBRO POR COORDINAR)';
 
   const deliveryMethodLabel =
     order.deliveryMethod === 'domicilio' ? 'ENVÍO A DOMICILIO' : 'RETIRO DIRECTO EN FINCA';
@@ -332,6 +335,11 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) =>
                       <span className="text-[10px] text-neutral-500 block">
                         Origen: {item.producerName || 'Finca asociada'}
                       </span>
+                      {item.warrantyPolicy && (
+                        <span className="text-[10px] text-neutral-500 block">
+                          Garantía: {getWarrantyPolicyDescription(item.warrantyPolicy, item.warrantyCustomTerms)}
+                        </span>
+                      )}
                     </td>
                     <td className="border border-neutral-300 p-2 text-center text-neutral-800 font-mono">
                       {item.quantity} {item.unit}
@@ -354,7 +362,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) =>
                     <td className="border border-neutral-300 p-2 text-neutral-900 font-medium">
                       Servicio de Flete y Transporte Agrícola
                       <span className="text-[10px] text-neutral-500 block">
-                        Entrega directa refrigerada / protegida
+                        {order.deliveryDistanceKm?.toFixed(2) || 'Distancia estimada'} km × RD$ {order.freightRatePerKm || 75}/km
                       </span>
                     </td>
                     <td className="border border-neutral-300 p-2 text-center text-neutral-800 font-mono">
@@ -365,6 +373,28 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) =>
                     </td>
                     <td className="border border-neutral-300 p-2 text-right text-neutral-900 font-bold font-mono">
                       {formatCurrency(order.deliveryCost)}
+                    </td>
+                  </tr>
+                )}
+                {(order.warrantyFee || 0) > 0 && (
+                  <tr className="bg-neutral-50/50">
+                    <td className="border border-neutral-300 p-2 text-center text-neutral-600 font-mono">
+                      {order.items.length + (order.deliveryCost > 0 ? 2 : 1)}
+                    </td>
+                    <td className="border border-neutral-300 p-2 text-neutral-900 font-medium">
+                      Protección de garantía
+                      <span className="text-[10px] text-neutral-500 block">
+                        Recargo aceptado por el comprador
+                      </span>
+                    </td>
+                    <td className="border border-neutral-300 p-2 text-center text-neutral-800 font-mono">
+                      1 servicio
+                    </td>
+                    <td className="border border-neutral-300 p-2 text-right text-neutral-800 font-mono">
+                      {formatCurrency(order.warrantyFee || 0)}
+                    </td>
+                    <td className="border border-neutral-300 p-2 text-right text-neutral-900 font-bold font-mono">
+                      {formatCurrency(order.warrantyFee || 0)}
                     </td>
                   </tr>
                 )}
@@ -406,7 +436,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) =>
                 <div className="flex justify-between">
                   <span className="font-bold text-neutral-900">ESTADO DEL PEDIDO:</span>
                   <span className="font-bold uppercase text-[#0070ba]">
-                    {order.status === 'completado' ? 'PAGADO Y ENTREGADO' : 'CONFIRMADO / EN TRÁMITE'}
+                    {order.status === 'completado' ? 'ENTREGADO' : 'CONFIRMADO / EN TRÁMITE'}
                   </span>
                 </div>
                 <div className="text-[10px] text-neutral-500 pt-1 border-t border-neutral-200">
@@ -423,7 +453,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) =>
                     SUBTOTAL:
                   </div>
                   <div className="col-span-6 p-1.5 text-right font-mono font-semibold text-neutral-900 bg-white">
-                    {formatCurrency(order.subtotal + order.deliveryCost)}
+                    {formatCurrency(order.subtotal + order.deliveryCost + (order.warrantyFee || 0))}
                   </div>
                 </div>
 
