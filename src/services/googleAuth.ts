@@ -35,6 +35,10 @@ function toUserSession(data: Record<string, unknown>, user: User): UserSession {
         return typeof driver.id === 'string' &&
           typeof driver.name === 'string' &&
           typeof driver.phone === 'string' &&
+          (driver.cedula === undefined || typeof driver.cedula === 'string') &&
+          (driver.relationship === undefined ||
+            driver.relationship === 'producer' ||
+            driver.relationship === 'third_party') &&
           (driver.vehicle === undefined || typeof driver.vehicle === 'string');
       })
     : [];
@@ -65,6 +69,7 @@ function toUserSession(data: Record<string, unknown>, user: User): UserSession {
       ? {
           farmName: typeof data.farmName === 'string' ? data.farmName : '',
           hasFreight: data.hasFreight === true,
+          usesThirdPartyFreight: data.usesThirdPartyFreight === true,
           freightNote: typeof data.freightNote === 'string' ? data.freightNote : undefined,
           drivers,
         }

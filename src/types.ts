@@ -67,7 +67,7 @@ export interface Producer {
   hasFreight?: boolean;
   freightNote?: string;
   avatarUrl?: string;
-  drivers?: Driver[];
+  drivers?: PublicDriver[];
   initials: string;
 }
 
@@ -75,8 +75,12 @@ export interface Driver {
   id: string;
   name: string;
   phone: string;
+  cedula?: string;
+  relationship?: 'producer' | 'third_party';
   vehicle?: string;
 }
+
+export type PublicDriver = Pick<Driver, 'id' | 'name' | 'phone' | 'relationship'>;
 
 export interface ProducerTransferAccount {
   bankName: string;
@@ -107,7 +111,7 @@ export interface Product {
   producerName: string;
   producerPhone?: string;
   producerAvatarUrl?: string;
-  producerDrivers?: Driver[];
+  producerDrivers?: PublicDriver[];
   producerHasFreight?: boolean;
   producerFreightNote?: string;
   farmName: string;
@@ -193,6 +197,7 @@ export interface OrderTracking {
   distanceKm: number;
   driverName: string;
   driverPhone: string;
+  driverRelationship?: Driver['relationship'];
   vehicleLabel: string;
   currentCheckpoint: string;
   updatedAt: string;
@@ -254,6 +259,8 @@ export interface ChatThread {
   productName?: string;
   orderId?: string;
   unreadCount: number;
+  unreadForBuyer?: number;
+  unreadForProducer?: number;
   messages: ChatMessage[];
 }
 
@@ -267,10 +274,37 @@ export interface UserSession {
   location: string;
   farmName?: string;
   hasFreight?: boolean;
+  usesThirdPartyFreight?: boolean;
   freightNote?: string;
   avatarUrl?: string;
   drivers?: Driver[];
   transferAccount?: ProducerTransferAccount;
+}
+
+export type ClaimStatus = 'pendiente' | 'en_revision' | 'resuelto';
+
+export interface ClaimEvidence {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
+export interface Claim {
+  id: string;
+  orderId: string;
+  producerId: string;
+  buyerEmail: string;
+  buyerName: string;
+  authorName: string;
+  subject: string;
+  description: string;
+  evidence: ClaimEvidence[];
+  status: ClaimStatus;
+  createdAt: string;
+  producerResponse?: string;
+  respondedAt?: string;
+  responderName?: string;
 }
 
 export interface ToastNotification {

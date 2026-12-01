@@ -670,6 +670,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [hasFreight, setHasFreight] = useState(false);
+  const [usesThirdPartyFreight, setUsesThirdPartyFreight] = useState(false);
   const [freightNote, setFreightNote] = useState('');
   const [password, setPassword] = useState('');
   const [showPwd, setShowPwd] = useState(false);
@@ -721,7 +722,8 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             location: formattedLocation,
             farmName: farmName.trim(),
             hasFreight,
-            freightNote: hasFreight ? freightNote.trim() : undefined,
+            usesThirdPartyFreight: !hasFreight && usesThirdPartyFreight,
+            freightNote: hasFreight || (!hasFreight && usesThirdPartyFreight) ? freightNote.trim() : undefined,
           }
         : {
             isAuthenticated: true,
@@ -967,7 +969,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => setHasFreight(true)}
+                onClick={() => {
+                  setHasFreight(true);
+                  setUsesThirdPartyFreight(false);
+                }}
                 className={`h-11 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                   hasFreight
                     ? 'border-forest-green bg-light-green/45 text-forest-green'
@@ -989,12 +994,25 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 <span>No tengo flete</span>
               </button>
             </div>
-            {hasFreight && (
+            {!hasFreight && (
+              <button
+                type="button"
+                onClick={() => setUsesThirdPartyFreight((current) => !current)}
+                className={`h-11 rounded-xl border text-xs font-semibold cursor-pointer ${
+                  usesThirdPartyFreight
+                    ? 'border-forest-green bg-light-green/45 text-forest-green'
+                    : 'border-outline-variant/40 bg-surface-container-low text-on-surface'
+                }`}
+              >
+                {usesThirdPartyFreight ? 'Flete de tercero agregado' : 'Agregar flete de tercero'}
+              </button>
+            )}
+            {(hasFreight || usesThirdPartyFreight) && (
               <input
                 type="text"
                 value={freightNote}
                 onChange={(e) => setFreightNote(e.target.value)}
-                placeholder="Ej. Entregas en camión propio en todo el Cibao"
+                placeholder={hasFreight ? 'Ej. Entregas en camión propio en todo el Cibao' : 'Ej. Flete externo hacia Santiago y Santo Domingo'}
                 className="w-full h-10 bg-surface-container-low px-3.5 rounded-xl text-xs text-on-surface border border-outline-variant/30 focus:border-forest-green focus:bg-pure-white outline-none"
               />
             )}

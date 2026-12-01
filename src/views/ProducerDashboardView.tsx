@@ -1,5 +1,13 @@
 import React from 'react';
-import { AlertTriangle, Ban, Package, PlusCircle, ReceiptText, Wallet } from 'lucide-react';
+import {
+  AlertTriangle,
+  Ban,
+  Package,
+  PlusCircle,
+  ReceiptText,
+  ShieldAlert,
+  Wallet,
+} from 'lucide-react';
 import { AppView, Order, Product, UserSession } from '../types';
 import { formatCurrencyCompact } from '../utils/format';
 import { getSalesChartData, sumCompletedSales } from '../utils/sales';
@@ -8,6 +16,7 @@ interface ProducerDashboardViewProps {
   session: UserSession;
   products: Product[];
   orders: Order[];
+  pendingClaimsCount: number;
   onNavigate: (view: AppView) => void;
 }
 
@@ -15,6 +24,7 @@ export const ProducerDashboardView: React.FC<ProducerDashboardViewProps> = ({
   session,
   products,
   orders,
+  pendingClaimsCount,
   onNavigate,
 }) => {
   const now = new Date();
@@ -56,10 +66,10 @@ export const ProducerDashboardView: React.FC<ProducerDashboardViewProps> = ({
           </div>
         </div>
         <span className="text-xs text-on-surface-variant">
-          {session.hasFreight === undefined
-            ? 'Flete por coordinar'
-            : session.hasFreight
+          {session.hasFreight
             ? 'Flete propio'
+            : session.usesThirdPartyFreight
+            ? 'Flete de tercero'
             : 'Sin flete propio'}
         </span>
       </section>
@@ -82,7 +92,7 @@ export const ProducerDashboardView: React.FC<ProducerDashboardViewProps> = ({
         </section>
       )}
 
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">
         <SummaryCard
           icon={<Wallet className="h-4 w-4" />}
           label="Ventas completadas este mes"
@@ -106,6 +116,12 @@ export const ProducerDashboardView: React.FC<ProducerDashboardViewProps> = ({
           label="No disponibles"
           value={String(unavailableProducts.length)}
           onClick={() => onNavigate('producer-inventory')}
+        />
+        <SummaryCard
+          icon={<ShieldAlert className="h-4 w-4" />}
+          label="Reclamaciones"
+          value={String(pendingClaimsCount)}
+          onClick={() => onNavigate('claims')}
         />
       </section>
 

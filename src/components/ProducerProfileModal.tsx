@@ -165,7 +165,7 @@ export const ProducerProfileModal: React.FC<ProducerProfileModalProps> = ({
 
         {producer.drivers && producer.drivers.length > 0 && (
           <section className="bg-surface-container-low rounded-xl p-3.5 flex flex-col gap-2.5">
-            <h3 className="text-sm font-semibold text-on-surface">Conductores de la finca</h3>
+            <h3 className="text-sm font-semibold text-on-surface">Conductores asociados al flete</h3>
             {producer.drivers.filter((driver) => driver.name && driver.phone).map((driver) => {
               const digits = driver.phone.replace(/\D/g, '');
               const driverWhatsapp = digits
@@ -176,7 +176,8 @@ export const ProducerProfileModal: React.FC<ProducerProfileModalProps> = ({
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-on-surface truncate">{driver.name}</p>
                     <p className="text-xs text-on-surface-variant truncate">
-                      {driver.vehicle ? `${driver.vehicle} · ` : ''}{driver.phone}
+                      {driver.relationship === 'third_party' ? 'Transportista externo · ' : ''}
+                      {driver.phone}
                     </p>
                   </div>
                   <div className="flex gap-2 shrink-0">

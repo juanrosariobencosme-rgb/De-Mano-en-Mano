@@ -1,6 +1,4 @@
 import 'dotenv/config';
-import { GoogleGenAI } from '@google/genai';
-import { createHash, randomUUID } from 'node:crypto';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -10,15 +8,17 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type {
   ChatMessage,
   ChatThread,
+  Claim,
+  ClaimEvidence,
   Order,
   OrderStatus,
   OrderTracking,
+  PublicDriver,
   ProducerTransferAccount,
   Product,
-  ProductQualityGrade,
   ProductReview,
-  WarrantyPolicy,
 } from './src/types.ts';
+import { countActiveDriverTrips, MAX_ACTIVE_TRIPS_PER_DRIVER } from './src/utils/drivers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,15 +27,6 @@ const DATA_DIR = path.resolve(__dirname, '.data');
 const STATE_FILE = path.join(DATA_DIR, 'realtime_state.json');
 const DEMO_PRODUCT_ID = /^(marisco|fruta|vegetal|tuber|grano|lacteo|huevos)-/i;
 const DEMO_ORDER_ID = /^DEMO-MM-/i;
-const WARRANTY_POLICIES: WarrantyPolicy[] = [
-  'replace_up_to_7_percent_units',
-  'replace_all_verified_defects',
-  'refund_up_to_7_percent_total',
-  'protection_fee_7_percent',
-  'custom',
-];
-const QUALITY_GRADES: ProductQualityGrade[] = ['alta', 'buena', 'regular', 'mala'];
-const QUALITY_SCAN_TTL_MS = 15 * 60 * 1000;
 
 function isDemoProductId(id: string): boolean {
   return DEMO_PRODUCT_ID.test(id);
@@ -58,6 +49,7 @@ interface ServerState {
   customProducts: Product[];
   reviewsByProductId: Record<string, ProductReview[]>;
   transferAccounts: Record<string, ProducerTransferAccount>;
+  claims: Claim[];
 }
 
 function buildInitialState(): ServerState {
@@ -70,7 +62,38 @@ function buildInitialState(): ServerState {
     customProducts: [],
     reviewsByProductId: {},
     transferAccounts: {},
+    claims: [],
   };
+}
+
+function isClaimEvidence(value: unknown): value is ClaimEvidence {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const evidence = value as Record<string, unknown>;
+  return (
+    typeof evidence.id === 'string' &&
+    typeof evidence.fileName === 'string' &&
+    typeof evidence.mimeType === 'string' &&
+    (evidence.mimeType.startsWith('image/') || evidence.mimeType.startsWith('video/')) &&
+    typeof evidence.dataUrl === 'string' &&
+    evidence.dataUrl.startsWith('data:') &&
+    evidence.dataUrl.length <= 6_000_000
+  );
+}
+
+function isClaim(value: unknown): value is Claim {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const claim = value as Record<string, unknown>;
+  return (
+    typeof claim.id === 'string' &&
+    typeof claim.orderId === 'string' &&
+    typeof claim.producerId === 'string' &&
+    typeof claim.buyerEmail === 'string' &&
+    typeof claim.subject === 'string' &&
+    typeof claim.description === 'string' &&
+    Array.isArray(claim.evidence) &&
+    claim.evidence.every(isClaimEvidence) &&
+    (claim.status === 'pendiente' || claim.status === 'en_revision' || claim.status === 'resuelto')
+  );
 }
 
 function isTransferAccount(value: unknown): value is ProducerTransferAccount {
@@ -82,6 +105,28 @@ function isTransferAccount(value: unknown): value is ProducerTransferAccount {
     typeof account.accountNumber === 'string' &&
     (account.accountType === 'ahorro' || account.accountType === 'corriente')
   );
+}
+
+function sanitizePublicDrivers(value: unknown): PublicDriver[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap((entry) => {
+    if (
+      !entry ||
+      typeof entry !== 'object' ||
+      typeof entry.id !== 'string' ||
+      typeof entry.name !== 'string' ||
+      typeof entry.phone !== 'string'
+    ) {
+      return [];
+    }
+    const driver: PublicDriver = {
+      id: entry.id,
+      name: entry.name,
+      phone: entry.phone,
+      relationship: entry.relationship === 'third_party' ? 'third_party' : 'producer',
+    };
+    return [driver];
+  });
 }
 
 function loadServerState(): ServerState {
@@ -141,6 +186,7 @@ function loadServerState(): ServerState {
                   )
                 )
               : {},
+        claims: Array.isArray(parsed.claims) ? parsed.claims.filter(isClaim) : [],
       };
     }
   } catch {
@@ -165,7 +211,7 @@ function persistState() {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '20mb' }));
   app.use((req, res, next) => {
     const origin = req.headers.origin;
     if (origin) {
@@ -204,17 +250,6 @@ async function startServer() {
     }
   };
   const producerSubscriptions = new WeakMap<WebSocket, string>();
-  const qualityScanReceipts = new Map<
-    string,
-    {
-      grade: ProductQualityGrade;
-      reason: string;
-      scannedAt: string;
-      imageHash: string;
-      expiresAt: number;
-    }
-  >();
-  const qualityScanRateLimits = new Map<string, { count: number; resetAt: number }>();
 
   const sendOrderToProducer = (
     producerId: string,
@@ -264,6 +299,26 @@ async function startServer() {
       return { error: 'El conductor ya no se puede cambiar después de aceptar el pedido.' };
     }
     if (
+      existing.status === 'nuevo' &&
+      existing.deliveryMethod === 'domicilio' &&
+      tracking.driverPhone &&
+      (
+        tracking.driverPhone !== currentTracking?.driverPhone ||
+        nextStatus === 'preparacion'
+      )
+    ) {
+      const assignedTripCount = countActiveDriverTrips(
+        state.orders,
+        tracking.driverPhone,
+        existing.id
+      );
+      if (assignedTripCount >= MAX_ACTIVE_TRIPS_PER_DRIVER) {
+        return {
+          error: `Este conductor ya tiene ${MAX_ACTIVE_TRIPS_PER_DRIVER} viajes activos. Elige otro conductor que no haya llegado al límite.`,
+        };
+      }
+    }
+    if (
       nextStatus === 'preparacion' &&
       existing.deliveryMethod === 'domicilio' &&
       (!tracking.driverName.trim() || !tracking.driverPhone.trim())
@@ -311,8 +366,20 @@ async function startServer() {
     }
 
     thread.messages.push(msg);
+    if (msg.senderRole === 'buyer') {
+      thread.unreadForProducer = (thread.unreadForProducer || 0) + 1;
+    } else {
+      thread.unreadForBuyer = (thread.unreadForBuyer || 0) + 1;
+    }
+    thread.unreadCount = (thread.unreadForBuyer || 0) + (thread.unreadForProducer || 0);
     persistState();
-    broadcast({ type: 'chat:message', threadId, message: msg });
+    broadcast({
+      type: 'chat:message',
+      threadId,
+      message: msg,
+      unreadForBuyer: thread.unreadForBuyer || 0,
+      unreadForProducer: thread.unreadForProducer || 0,
+    });
     return thread;
   };
 
@@ -321,6 +388,7 @@ async function startServer() {
       JSON.stringify({
         type: 'sync:init',
         threads: state.threads,
+        claims: state.claims,
         trackingByOrderId: state.trackingByOrderId,
         orderStatusById: state.orderStatusById,
         stockByProductId: state.stockByProductId,
@@ -336,6 +404,7 @@ async function startServer() {
           producerId?: string;
           threadId?: string;
           message?: ChatMessage;
+          readerRole?: 'buyer' | 'producer';
           order?: Order;
           orderId?: string;
           tracking?: OrderTracking;
@@ -366,8 +435,20 @@ async function startServer() {
         } else if (event.type === 'chat:read' && event.threadId) {
           const thread = state.threads.find((t) => t.id === event.threadId);
           if (thread) {
-            thread.unreadCount = 0;
+            if (event.readerRole === 'producer') {
+              thread.unreadForProducer = 0;
+            } else {
+              thread.unreadForBuyer = 0;
+            }
+            thread.unreadCount = (thread.unreadForBuyer || 0) + (thread.unreadForProducer || 0);
             persistState();
+            broadcast({
+              type: 'chat:read',
+              threadId: event.threadId,
+              readerRole: event.readerRole === 'producer' ? 'producer' : 'buyer',
+              unreadForBuyer: thread.unreadForBuyer || 0,
+              unreadForProducer: thread.unreadForProducer || 0,
+            });
           }
         } else if (event.type === 'tracking:update' && event.orderId && event.tracking) {
           const result = updateOrderTracking(event.orderId, event.tracking, event.status);
@@ -420,158 +501,15 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/products/quality-scan', async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      res.status(503).json({
-        error: 'El escáner de calidad no está configurado. Añade GEMINI_API_KEY al entorno del servidor.',
-      });
-      return;
-    }
-
-    const imageDataUrl = req.body?.imageDataUrl;
-    if (typeof imageDataUrl !== 'string' || imageDataUrl.length > 1_800_000) {
-      res.status(400).json({ error: 'La imagen debe ser válida y no superar el límite permitido.' });
-      return;
-    }
-    const imageMatch = imageDataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
-    if (!imageMatch) {
-      res.status(400).json({ error: 'Usa una imagen JPG, PNG o WebP.' });
-      return;
-    }
-
-    const [, mimeType, imageBase64] = imageMatch;
-    const imageSize = Buffer.byteLength(imageBase64, 'base64');
-    if (imageSize === 0 || imageSize > 1_300_000) {
-      res.status(400).json({ error: 'La imagen supera el límite de tamaño para la revisión.' });
-      return;
-    }
-
-    const now = Date.now();
-    const clientKey = req.ip || req.socket.remoteAddress || 'unknown';
-    const rateLimit = qualityScanRateLimits.get(clientKey);
-    if (rateLimit && rateLimit.resetAt > now && rateLimit.count >= 10) {
-      res.status(429).json({ error: 'Límite de escaneos alcanzado. Espera un minuto e inténtalo otra vez.' });
-      return;
-    }
-    qualityScanRateLimits.set(
-      clientKey,
-      rateLimit && rateLimit.resetAt > now
-        ? { count: rateLimit.count + 1, resetAt: rateLimit.resetAt }
-        : { count: 1, resetAt: now + 60_000 }
-    );
-    for (const [token, receipt] of qualityScanReceipts) {
-      if (receipt.expiresAt <= now) qualityScanReceipts.delete(token);
-    }
-    for (const [key, limit] of qualityScanRateLimits) {
-      if (limit.resetAt <= now) qualityScanRateLimits.delete(key);
-    }
-
-    try {
-      const ai = new GoogleGenAI({ apiKey });
-      const response = await ai.models.generateContent({
-        model: 'gemini-flash-latest',
-        contents: [{
-          role: 'user',
-          parts: [
-            {
-              text: [
-                'Evalúa únicamente la apariencia visible del producto agrícola en esta foto, no su inocuidad ni calidad interna.',
-                'Responde solo JSON con grade (exactamente alta, buena, regular o mala) y reason (máximo 240 caracteres, en español).',
-                'alta: apariencia fresca y muy uniforme; buena: aspecto comercial aceptable con defectos menores; regular: defectos visibles relevantes; mala: deterioro o daño evidente.',
-                'Si la foto no permite evaluar el producto, usa regular y explica la limitación.',
-              ].join(' '),
-            },
-            { inlineData: { mimeType, data: imageBase64 } },
-          ],
-        }],
-      });
-
-      const responseText = response.text || '';
-      const jsonText = responseText.match(/\{[\s\S]*\}/)?.[0];
-      if (!jsonText) {
-        res.status(502).json({ error: 'La IA no devolvió una evaluación válida. Intenta con otra foto.' });
-        return;
-      }
-
-      const assessment = JSON.parse(jsonText) as { grade?: unknown; reason?: unknown };
-      if (
-        typeof assessment.grade !== 'string' ||
-        !QUALITY_GRADES.includes(assessment.grade as ProductQualityGrade) ||
-        typeof assessment.reason !== 'string'
-      ) {
-        res.status(502).json({ error: 'La IA no devolvió una evaluación válida. Intenta con otra foto.' });
-        return;
-      }
-
-      const scannedAt = new Date().toISOString();
-      const grade = assessment.grade as ProductQualityGrade;
-      const reason = assessment.reason.trim().slice(0, 240);
-      const scanToken = randomUUID();
-      qualityScanReceipts.set(scanToken, {
-        grade,
-        reason,
-        scannedAt,
-        imageHash: createHash('sha256').update(imageDataUrl).digest('hex'),
-        expiresAt: now + QUALITY_SCAN_TTL_MS,
-      });
-      res.json({
-        grade,
-        reason,
-        scannedAt,
-        scanToken,
-      });
-    } catch (error: unknown) {
-      console.error('Product quality scan failed:', error);
-      res.status(502).json({ error: 'No se pudo completar la revisión de calidad con IA.' });
-    }
-  });
-
   app.post('/api/products', (req, res) => {
     const product = req.body as Product;
     if (!product || !product.id || !product.name) {
       res.status(400).json({ error: 'Producto inválido' });
       return;
     }
-    const quality = product.qualityAssessment;
-    const scanToken = quality?.scanToken;
-    const scanReceipt = scanToken
-      ? qualityScanReceipts.get(scanToken)
-      : undefined;
-    if (
-      !quality ||
-      !scanToken ||
-      !['alta', 'buena'].includes(quality.grade) ||
-      typeof quality.reason !== 'string' ||
-      typeof quality.scannedAt !== 'string' ||
-      typeof product.imageUrl !== 'string' ||
-      !scanReceipt ||
-      scanReceipt.expiresAt <= Date.now() ||
-      scanReceipt.grade !== quality.grade ||
-      scanReceipt.reason !== quality.reason ||
-      scanReceipt.scannedAt !== quality.scannedAt ||
-      scanReceipt.imageHash !== createHash('sha256').update(product.imageUrl).digest('hex')
-    ) {
-      res.status(400).json({ error: 'El producto debe tener una evaluación visual alta o buena.' });
-      return;
-    }
-    qualityScanReceipts.delete(scanToken);
-    if (
-      !product.warrantyPolicy ||
-      !WARRANTY_POLICIES.includes(product.warrantyPolicy) ||
-      !product.producerWarrantyAcceptedAt ||
-      (product.warrantyPolicy === 'custom' && !product.warrantyCustomTerms?.trim())
-    ) {
-      res.status(400).json({ error: 'Selecciona y acepta una condición de garantía válida.' });
-      return;
-    }
     const persistedProduct: Product = {
       ...product,
-      qualityAssessment: {
-        grade: quality.grade,
-        reason: quality.reason,
-        scannedAt: quality.scannedAt,
-      },
+      producerDrivers: sanitizePublicDrivers(product.producerDrivers),
     };
     state.customProducts = [
       persistedProduct,
@@ -622,15 +560,7 @@ async function startServer() {
       producerAvatarUrl: typeof body.producerAvatarUrl === 'string'
         ? body.producerAvatarUrl
         : undefined,
-      producerDrivers: Array.isArray(body.producerDrivers)
-        ? body.producerDrivers.filter((driver) =>
-            driver &&
-            typeof driver.id === 'string' &&
-            typeof driver.name === 'string' &&
-            typeof driver.phone === 'string' &&
-            (driver.vehicle === undefined || typeof driver.vehicle === 'string')
-          )
-        : undefined,
+      producerDrivers: sanitizePublicDrivers(body.producerDrivers),
       producerHasFreight: typeof body.producerHasFreight === 'boolean'
         ? body.producerHasFreight
         : undefined,
@@ -744,6 +674,72 @@ async function startServer() {
       review,
     });
     res.json({ review });
+  });
+
+  app.get('/api/claims', (_req, res) => {
+    res.json({ claims: state.claims });
+  });
+
+  app.post('/api/claims', (req, res) => {
+    const body = req.body as Partial<Claim>;
+    const subject = String(body.subject || '').trim();
+    const description = String(body.description || '').trim();
+    const orderId = String(body.orderId || '').trim();
+    const producerId = String(body.producerId || '').trim();
+    const buyerEmail = String(body.buyerEmail || '').trim().toLowerCase();
+    const buyerName = String(body.buyerName || body.authorName || '').trim();
+    const evidence = Array.isArray(body.evidence) ? body.evidence.filter(isClaimEvidence).slice(0, 3) : [];
+    if (!subject || !description || !orderId || !producerId || !buyerEmail || !buyerName) {
+      res.status(400).json({ error: 'La reclamación necesita pedido, asunto y descripción.' });
+      return;
+    }
+    if (!state.orders.some((order) => order.id === orderId && (order.producerId || order.tracking?.producerId) === producerId)) {
+      res.status(404).json({ error: 'No se encontró el pedido de esa finca.' });
+      return;
+    }
+    const claim: Claim = {
+      id: `claim-${Date.now().toString(36)}`,
+      orderId,
+      producerId,
+      buyerEmail,
+      buyerName,
+      authorName: buyerName,
+      subject,
+      description,
+      evidence,
+      status: 'pendiente',
+      createdAt: new Date().toLocaleString('es-DO'),
+    };
+    state.claims = [claim, ...state.claims];
+    persistState();
+    broadcast({ type: 'claims:created', claim });
+    res.status(201).json({ claim });
+  });
+
+  app.patch('/api/claims/:claimId', (req, res) => {
+    const { claimId } = req.params;
+    const responseText = String(req.body?.response || '').trim();
+    const responderName = String(req.body?.responderName || 'Productor').trim();
+    if (!responseText) {
+      res.status(400).json({ error: 'Escribe la respuesta para el comprador.' });
+      return;
+    }
+    const existing = state.claims.find((claim) => claim.id === claimId);
+    if (!existing) {
+      res.status(404).json({ error: 'Reclamación no encontrada' });
+      return;
+    }
+    const updated: Claim = {
+      ...existing,
+      status: 'resuelto',
+      producerResponse: responseText,
+      responderName,
+      respondedAt: new Date().toLocaleString('es-DO'),
+    };
+    state.claims = state.claims.map((claim) => (claim.id === claimId ? updated : claim));
+    persistState();
+    broadcast({ type: 'claims:updated', claim: updated });
+    res.json({ claim: updated });
   });
 
   // Chat REST API

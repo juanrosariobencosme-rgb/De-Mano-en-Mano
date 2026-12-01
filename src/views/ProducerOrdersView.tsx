@@ -18,6 +18,7 @@ import {
 import { Driver, Order, OrderStatus, PaymentMethod } from '../types';
 import { formatCurrencyCompact } from '../utils/format';
 import { WhatsAppIcon } from '../components/WhatsAppIcon';
+import { countActiveDriverTrips, MAX_ACTIVE_TRIPS_PER_DRIVER } from '../utils/drivers';
 
 interface ProducerOrdersViewProps {
   orders: Order[];
@@ -246,13 +247,28 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
 
   const activeTotal = counts.nuevo + counts.preparacion + counts.enviado;
   const registeredDrivers = drivers.filter((driver) => driver.name.trim() && driver.phone.trim());
-
   const getAssignedDriver = (order: Order) =>
     registeredDrivers.find((driver) => driver.phone === order.tracking?.driverPhone);
+
+  const getDriverTripCount = (order: Order, driverPhone: string) =>
+    countActiveDriverTrips(orders, driverPhone, order.id);
+
+  const isAssignedDriverOverCapacity = (order: Order) =>
+    Boolean(
+      order.tracking?.driverPhone &&
+      getDriverTripCount(order, order.tracking.driverPhone) >= MAX_ACTIVE_TRIPS_PER_DRIVER
+    );
 
   const assignDriver = async (order: Order, phone: string) => {
     if (!order.tracking || order.status !== 'nuevo') return;
     const driver = registeredDrivers.find((entry) => entry.phone === phone);
+    if (driver && getDriverTripCount(order, driver.phone) >= MAX_ACTIVE_TRIPS_PER_DRIVER) {
+      setOrderActionError(
+        `Este conductor ya tiene ${MAX_ACTIVE_TRIPS_PER_DRIVER} viajes activos. Selecciona uno que todavía no llegue al límite.`
+      );
+      setActionErrorOrderId(order.id);
+      return;
+    }
     setPendingOrderId(order.id);
     setOrderActionError('');
     setActionErrorOrderId(null);
@@ -261,7 +277,12 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
         ...order.tracking,
         driverName: driver?.name || '',
         driverPhone: driver?.phone || '',
-        vehicleLabel: driver?.vehicle || 'Vehículo pendiente de confirmar',
+        driverRelationship: driver?.relationship || 'producer',
+        vehicleLabel: driver
+          ? driver.relationship === 'third_party'
+            ? 'Transportista externo'
+            : 'Conductor de la finca'
+          : 'Conductor pendiente de confirmar',
         currentCheckpoint: driver
           ? `Conductor asignado: ${driver.name}`
           : 'Esperando asignación de conductor',
@@ -480,6 +501,11 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
                           <span className="text-sm text-on-surface-variant">
                             {getAssignedDriver(order)?.phone || order.tracking?.driverPhone || ''}
                           </span>
+                          {getAssignedDriver(order)?.cedula && (
+                            <span className="text-xs text-on-surface-variant">
+                              Cédula: {getAssignedDriver(order)?.cedula}
+                            </span>
+                          )}
                           <span className="text-xs text-on-surface-variant">
                             La asignación queda bloqueada después de aceptar el pedido.
                           </span>
@@ -492,8 +518,11 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
                               ? `Asignado: ${getAssignedDriver(order)?.name}`
                               : 'Este pedido todavía no tiene conductor asignado.'}
                           </p>
+                          <p className="text-xs text-on-surface-variant">
+                            Cada conductor puede recibir hasta {MAX_ACTIVE_TRIPS_PER_DRIVER} viajes activos. Solo puedes elegir los que no llegaron a ese límite.
+                          </p>
                           <label className="flex flex-col gap-1 text-xs font-semibold text-on-surface">
-                            Selecciona un conductor registrado
+                            Selecciona un conductor disponible
                             <select
                               value={getAssignedDriver(order)?.phone || ''}
                               disabled={pendingOrderId === order.id}
@@ -501,13 +530,30 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
                               className="h-11 px-3 rounded-xl bg-pure-white text-sm font-normal border border-outline-variant/40"
                             >
                               <option value="">Selecciona un conductor</option>
-                              {registeredDrivers.map((driver) => (
-                                <option key={driver.id} value={driver.phone}>
-                                  {driver.name} · {driver.phone}
-                                </option>
-                              ))}
+                              {registeredDrivers.map((driver) => {
+                                const trips = getDriverTripCount(order, driver.phone);
+                                const atLimit = trips >= MAX_ACTIVE_TRIPS_PER_DRIVER;
+                                return (
+                                  <option
+                                    key={driver.id}
+                                    value={driver.phone}
+                                    disabled={atLimit}
+                                  >
+                                    {driver.name} · {trips}/{MAX_ACTIVE_TRIPS_PER_DRIVER} viajes
+                                    {driver.relationship === 'third_party' ? ' · Flete de tercero' : ''}
+                                    {atLimit ? ' · límite alcanzado' : ''}
+                                  </option>
+                                );
+                              })}
                             </select>
                           </label>
+                          {!registeredDrivers.some(
+                            (driver) => getDriverTripCount(order, driver.phone) < MAX_ACTIVE_TRIPS_PER_DRIVER
+                          ) && (
+                            <p className="text-xs text-amber-900">
+                              Todos tus conductores tienen {MAX_ACTIVE_TRIPS_PER_DRIVER} viajes activos. Este pedido queda en espera.
+                            </p>
+                          )}
                           {order.tracking.driverPhone && (
                             <button
                               type="button"
@@ -630,8 +676,10 @@ export const ProducerOrdersView: React.FC<ProducerOrdersViewProps> = ({
                         pendingOrderId === order.id ||
                         (nextAction.next === 'preparacion' &&
                           order.deliveryMethod === 'domicilio' &&
-                          !getAssignedDriver(order) &&
-                          !order.tracking?.driverPhone)
+                          (
+                            (!getAssignedDriver(order) && !order.tracking?.driverPhone) ||
+                            isAssignedDriverOverCapacity(order)
+                          ))
                       }
                       onClick={() => void advanceOrder(order.id, nextAction.next)}
                       className="h-11 rounded-xl bg-primary text-pure-white text-sm font-semibold flex items-center justify-center gap-1 hover:bg-primary-container transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"

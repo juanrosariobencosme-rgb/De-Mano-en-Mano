@@ -13,6 +13,7 @@ import {
   CartItem,
   ChatMessage,
   ChatThread,
+  Claim,
   Order,
   OrderItem,
   OrderStatus,
@@ -45,8 +46,9 @@ import { ProducerInventoryView } from './views/ProducerInventoryView';
 import { ProducerOrdersView } from './views/ProducerOrdersView';
 import { ProducerPublishView } from './views/ProducerPublishView';
 import { ProductDetailView } from './views/ProductDetailView';
-import { ClaimsView, ClaimItem } from './views/ClaimsView';
+import { ClaimsView } from './views/ClaimsView';
 import { isProductAvailableForPurchase, MINIMUM_ORDERABLE_STOCK } from './utils/productAvailability';
+import { toPublicDrivers } from './utils/drivers';
 
 const STORAGE_KEY = 'mano_a_mano_state_v1';
 const DEMO_PRODUCT_ID = /^(marisco|fruta|vegetal|tuber|grano|lacteo|huevos)-/i;
@@ -54,6 +56,14 @@ const DEMO_ORDER_ID = /^DEMO-MM-/i;
 
 function isDemoProductId(id: string): boolean {
   return DEMO_PRODUCT_ID.test(id);
+}
+
+function unreadCountForRole(thread: ChatThread, role: UserSession['role']): number {
+  const unreadCount =
+    role === 'producer' ? thread.unreadForProducer : thread.unreadForBuyer;
+  return typeof unreadCount === 'number'
+    ? unreadCount
+    : thread.unreadCount || 0;
 }
 
 function buildProducerDirectory(products: Product[], session: UserSession): Producer[] {
@@ -84,7 +94,7 @@ function buildProducerDirectory(products: Product[], session: UserSession): Prod
         ? session.phone
         : product.producerPhone || '',
       hasFreight: product.producerId === sessionProducerId
-        ? session.hasFreight
+        ? Boolean(session.hasFreight || session.usesThirdPartyFreight)
         : product.producerHasFreight,
       freightNote: product.producerId === sessionProducerId
         ? session.freightNote
@@ -93,7 +103,7 @@ function buildProducerDirectory(products: Product[], session: UserSession): Prod
         ? session.avatarUrl
         : product.producerAvatarUrl,
       drivers: product.producerId === sessionProducerId
-        ? session.drivers
+        ? toPublicDrivers(session.drivers)
         : product.producerDrivers,
       initials,
     });
@@ -241,7 +251,7 @@ export default function App() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [trackingOrderId, setTrackingOrderId] = useState<string>('');
 
-  const [claims, setClaims] = useState<ClaimItem[]>([]);
+  const [claims, setClaims] = useState<Claim[]>([]);
 
   const [currentView, setCurrentView] = useState<AppView>(() => {
     if (!initial.session.isAuthenticated) return 'login';
@@ -270,9 +280,18 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastNotification[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const activeThreadIdRef = useRef<string | null>(null);
+  const currentViewRef = useRef<AppView>('home');
+  activeThreadIdRef.current = activeThreadId;
+  currentViewRef.current = currentView;
   const chatIdentityKey = `${session.role}:${(session.email || session.name).toLowerCase()}`;
   const hiddenChatIds = hiddenChatIdsByUser[chatIdentityKey] || [];
-  const visibleThreads = threads.filter((thread) => !hiddenChatIds.includes(thread.id));
+  const visibleThreads = threads
+    .filter((thread) => !hiddenChatIds.includes(thread.id))
+    .map((thread) => ({
+      ...thread,
+      unreadCount: unreadCountForRole(thread, session.role),
+    }));
   const hiddenOrderIds = hiddenOrderIdsByUser[chatIdentityKey] || [];
   const buyerVisibleOrders = orders.filter((order) => !hiddenOrderIds.includes(order.id));
   const sessionProducerId =
@@ -283,6 +302,10 @@ export default function App() {
     (order) =>
       (order.producerId || order.tracking?.producerId) === sessionProducerId
   );
+  const pendingProducerClaimsCount = claims.filter(
+    (claim) =>
+      claim.producerId === sessionProducerId && claim.status !== 'resuelto'
+  ).length;
 
   useEffect(() => {
     try {
@@ -455,9 +478,14 @@ export default function App() {
           const payload = JSON.parse(String(event.data)) as {
             type?: string;
             threads?: ChatThread[];
+            claims?: Claim[];
+            claim?: Claim;
             thread?: ChatThread;
             threadId?: string;
             message?: ChatMessage;
+            unreadForBuyer?: number;
+            unreadForProducer?: number;
+            readerRole?: UserSession['role'];
             trackingByOrderId?: Record<string, OrderTracking>;
             orderStatusById?: Record<string, OrderStatus>;
             orders?: Order[];
@@ -478,7 +506,15 @@ export default function App() {
 
           if (payload.type === 'sync:init') {
             if (Array.isArray(payload.threads) && payload.threads.length > 0) {
-              setThreads(payload.threads);
+              setThreads(
+                payload.threads.map((thread) => ({
+                  ...thread,
+                  unreadCount: unreadCountForRole(thread, session.role),
+                }))
+              );
+            }
+            if (Array.isArray(payload.claims)) {
+              setClaims(payload.claims);
             }
             if (payload.trackingByOrderId || payload.orderStatusById) {
               setOrders((prev) =>
@@ -535,21 +571,79 @@ export default function App() {
                 : [payload.thread!, ...prev]
             );
           } else if (
+            payload.type === 'chat:read' &&
+            payload.threadId
+          ) {
+            setThreads((prev) =>
+                prev.map((thread) => {
+                  if (thread.id !== payload.threadId) return thread;
+                  const unreadForBuyer =
+                    payload.unreadForBuyer ??
+                    (payload.readerRole === 'buyer' ? 0 : thread.unreadForBuyer);
+                  const unreadForProducer =
+                    payload.unreadForProducer ??
+                    (payload.readerRole === 'producer' ? 0 : thread.unreadForProducer);
+                  const updatedThread = {
+                    ...thread,
+                    unreadForBuyer,
+                    unreadForProducer,
+                  };
+                  return {
+                    ...updatedThread,
+                    unreadCount: unreadCountForRole(updatedThread, session.role),
+                  };
+                })
+            );
+          } else if (
             payload.type === 'chat:message' &&
             payload.threadId &&
             payload.message
           ) {
             const incomingMsg = payload.message;
+            const isOpenThread =
+                currentViewRef.current === 'chat' &&
+                activeThreadIdRef.current === payload.threadId;
+            if (isOpenThread && socket.readyState === WebSocket.OPEN) {
+                socket.send(
+                  JSON.stringify({
+                    type: 'chat:read',
+                    threadId: payload.threadId,
+                    readerRole: session.role,
+                  })
+                );
+            }
             setThreads((prev) =>
               prev.map((t) => {
                 if (t.id !== payload.threadId) return t;
                 if (t.messages.some((m) => m.id === incomingMsg.id)) return t;
+                  const updatedThread = {
+                    ...t,
+                    unreadForBuyer: payload.unreadForBuyer ?? t.unreadForBuyer,
+                    unreadForProducer:
+                      payload.unreadForProducer ?? t.unreadForProducer,
+                  };
                 return {
-                  ...t,
+                    ...updatedThread,
+                    ...(isOpenThread
+                      ? session.role === 'producer'
+                        ? { unreadForProducer: 0 }
+                        : { unreadForBuyer: 0 }
+                      : {}),
+                    unreadCount: isOpenThread
+                      ? 0
+                      : unreadCountForRole(updatedThread, session.role),
                   messages: [...t.messages, incomingMsg],
                 };
               })
             );
+          } else if (
+            (payload.type === 'claims:created' || payload.type === 'claims:updated') &&
+            payload.claim
+          ) {
+            setClaims((prev) => [
+                payload.claim!,
+                ...prev.filter((claim) => claim.id !== payload.claim!.id),
+            ]);
           } else if (payload.type === 'tracking:updated' && payload.orderId) {
             setOrders((prev) =>
               prev.map((o) =>
@@ -1039,8 +1133,10 @@ export default function App() {
           farmName: nextSession.farmName || nextSession.name,
           producerPhone: nextSession.phone,
           producerAvatarUrl: nextSession.avatarUrl,
-          producerDrivers: nextSession.hasFreight ? nextSession.drivers : [],
-          producerHasFreight: nextSession.hasFreight,
+          producerDrivers: toPublicDrivers(nextSession.drivers),
+          producerHasFreight: Boolean(
+            nextSession.hasFreight || nextSession.usesThirdPartyFreight
+          ),
           producerFreightNote: nextSession.freightNote,
         };
         setProducts((current) => current.map((product) =>
@@ -1263,17 +1359,54 @@ export default function App() {
   );
 
   const handleSubmittedClaim = useCallback(
-    (claimInput: Omit<ClaimItem, 'id' | 'createdAt' | 'status'>) => {
-      const newClaim: ClaimItem = {
-        ...claimInput,
-        id: String(Math.floor(1000 + Math.random() * 9000)),
-        createdAt: 'Hace un momento',
-        status: 'pendiente',
+    async (claimInput: Omit<Claim, 'id' | 'createdAt' | 'status'>) => {
+      const response = await fetch(apiUrl('/api/claims'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(claimInput),
+      });
+      const result = (await response.json()) as {
+        claim?: Claim;
+        error?: string;
       };
-      setClaims((prev) => [newClaim, ...prev]);
+      if (!response.ok || !result.claim) {
+        throw new Error(result.error || 'No se pudo guardar la reclamación.');
+      }
+      setClaims((prev) => [
+        result.claim!,
+        ...prev.filter((claim) => claim.id !== result.claim!.id),
+      ]);
       showToast('Reclamación registrada con éxito. Te contactaremos pronto.');
     },
     [showToast]
+  );
+
+  const handleRespondClaim = useCallback(
+    async (claimId: string, responseText: string) => {
+      const response = await fetch(
+        apiUrl(`/api/claims/${encodeURIComponent(claimId)}`),
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            response: responseText,
+            responderName: session.farmName || session.name,
+          }),
+        }
+      );
+      const result = (await response.json()) as {
+        claim?: Claim;
+        error?: string;
+      };
+      if (!response.ok || !result.claim) {
+        throw new Error(result.error || 'No se pudo enviar la respuesta al comprador.');
+      }
+      setClaims((prev) =>
+        prev.map((claim) => (claim.id === result.claim!.id ? result.claim! : claim))
+      );
+      showToast('Respuesta enviada al comprador');
+    },
+    [session.farmName, session.name, showToast]
   );
 
   const handleLogout = useCallback(async () => {
@@ -1414,13 +1547,30 @@ export default function App() {
       });
       setActiveThreadId(threadId);
       setThreads((prev) =>
-        prev.map((t) => (t.id === threadId ? { ...t, unreadCount: 0 } : t))
+        prev.map((thread) =>
+          thread.id === threadId
+            ? {
+                ...thread,
+                unreadCount: 0,
+                unreadForBuyer:
+                  session.role === 'buyer' ? 0 : thread.unreadForBuyer,
+                unreadForProducer:
+                  session.role === 'producer' ? 0 : thread.unreadForProducer,
+              }
+            : thread
+        )
       );
       if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'chat:read', threadId }));
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'chat:read',
+            threadId,
+            readerRole: session.role,
+          })
+        );
       }
     },
-    [chatIdentityKey]
+    [chatIdentityKey, session.role]
   );
 
   const handleDeleteChat = useCallback(
@@ -1555,7 +1705,15 @@ export default function App() {
       setThreads((prev) =>
         prev.map((t) =>
           t.id === threadId
-            ? { ...t, unreadCount: 0, messages: [...t.messages, newMsg] }
+            ? {
+                ...t,
+                unreadCount: 0,
+                unreadForBuyer:
+                  session.role === 'buyer' ? 0 : t.unreadForBuyer,
+                unreadForProducer:
+                  session.role === 'producer' ? 0 : t.unreadForProducer,
+                messages: [...t.messages, newMsg],
+              }
             : t
         )
       );
@@ -1783,6 +1941,7 @@ export default function App() {
             orders={orders}
             claims={claims}
             onSubmitClaim={handleSubmittedClaim}
+            onRespondClaim={handleRespondClaim}
           />
         )}
 
@@ -1819,6 +1978,7 @@ export default function App() {
             session={session}
             products={products}
             orders={producerOrders}
+            pendingClaimsCount={pendingProducerClaimsCount}
             onNavigate={navigate}
           />
         )}

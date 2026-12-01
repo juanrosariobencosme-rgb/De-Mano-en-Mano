@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BadgeCheck,
-  BellRing,
   Camera,
   Check,
   ChevronRight,
@@ -30,6 +29,7 @@ import { DR_PROVINCES, getMunicipalitiesByProvince } from '../data/dominicanLoca
 import { AppView, Driver, Order, OrderItem, OrderStatus, Product, UserSession } from '../types';
 import { formatCurrency, formatCurrencyCompact } from '../utils/format';
 import { isProductAvailableForPurchase } from '../utils/productAvailability';
+import { isValidDominicanCedula } from '../utils/drivers';
 import { MediaCard } from '../components/MediaCard';
 
 /* -------------------- FAVORITES VIEW -------------------- */
@@ -671,6 +671,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [province, setProvince] = useState(parsed.province);
   const [municipality, setMunicipality] = useState(parsed.municipality);
   const [hasFreight, setHasFreight] = useState<boolean>(session.hasFreight ?? false);
+  const [usesThirdPartyFreight, setUsesThirdPartyFreight] = useState(
+    session.usesThirdPartyFreight ?? false
+  );
   const [freightNote, setFreightNote] = useState(session.freightNote || '');
   const [drivers, setDrivers] = useState<Driver[]>(session.drivers || []);
   const [avatarError, setAvatarError] = useState('');
@@ -706,6 +709,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setProvince(loc.province);
     setMunicipality(loc.municipality);
     setHasFreight(session.hasFreight ?? false);
+    setUsesThirdPartyFreight(session.usesThirdPartyFreight ?? false);
     setFreightNote(session.freightNote || '');
     setDrivers(session.drivers || []);
     setBankName(session.transferAccount?.bankName || '');
@@ -770,6 +774,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       setProfileError('Completa el banco, titular y número de cuenta, o deja todos esos campos vacíos.');
       return;
     }
+    if (
+      isProducer &&
+      drivers.some(
+        (driver) =>
+          !driver.name.trim() ||
+          !driver.phone.trim() ||
+          !isValidDominicanCedula(driver.cedula || '')
+      )
+    ) {
+      setProfileError('Completa el nombre, teléfono y cédula dominicana de cada conductor.');
+      return;
+    }
     setProfileError('');
     if (isProducer) {
       onUpdateProfile({
@@ -779,7 +795,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         farmName: farmName.trim() || undefined,
         location: formattedLocation,
         hasFreight,
-        drivers,
+        usesThirdPartyFreight: hasFreight ? false : usesThirdPartyFreight,
+        drivers: drivers.map((driver) => ({
+          ...driver,
+          relationship:
+            !hasFreight && usesThirdPartyFreight
+              ? 'third_party'
+              : driver.relationship || 'producer',
+        })),
         transferAccount: hasBankDetails
           ? {
               bankName: bankName.trim(),
@@ -788,9 +811,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               accountNumber: bankAccountNumber.trim(),
             }
           : undefined,
-        freightNote: hasFreight
-          ? freightNote.trim() || `Flete propio disponible desde ${province}`
-          : 'Sin servicio de flete propio (retiro en finca)',
+        freightNote: hasFreight || usesThirdPartyFreight
+          ? freightNote.trim() ||
+            (usesThirdPartyFreight
+              ? `Flete coordinado con transportistas externos desde ${province}`
+              : `Flete propio disponible desde ${province}`)
+          : 'Sin servicio de flete a domicilio (retiro en finca)',
       });
     } else {
       onUpdateProfile({
@@ -863,7 +889,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <>
                   Productor verificado
                   <span aria-hidden="true"> · </span>
-                  {session.hasFreight ? 'Con flete propio' : 'Sin flete'}
+                  {session.hasFreight
+                    ? 'Con flete propio'
+                    : session.usesThirdPartyFreight
+                    ? 'Flete de tercero'
+                    : 'Sin flete'}
                 </>
               ) : (
                 'Comprador verificado en Mano a Mano'
@@ -892,12 +922,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             onClick={() => onNavigate('claims')}
             className="h-10 px-3.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-xs font-semibold text-on-surface inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
           >
-            {isProducer ? (
-              <BellRing className="w-3.5 h-3.5 shrink-0 text-warm-orange" />
-            ) : (
-              <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-warm-orange" />
-            )}
-            <span>{isProducer ? 'Avisos de entrega' : 'Reclamaciones'}</span>
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-warm-orange" />
+            <span>Reclamaciones</span>
           </button>
           <button
             type="button"
@@ -1033,12 +1059,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             {isProducer && (
               <div className="pt-2 border-t border-surface-container flex flex-col gap-2.5">
                 <label className="text-xs font-semibold text-on-surface">
-                  ¿Tiene flete propio para entregas?
+                  ¿Cómo gestionas el flete a domicilio?
                 </label>
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => setHasFreight(true)}
+                    onClick={() => {
+                      setHasFreight(true);
+                      setUsesThirdPartyFreight(false);
+                    }}
                     className={`h-11 rounded-xl border-2 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                       hasFreight
                         ? 'border-forest-green bg-light-green/45 text-forest-green'
@@ -1046,7 +1075,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     }`}
                   >
                     <Truck className="w-4 h-4" />
-                    <span>Sí, tengo flete</span>
+                    <span>Tengo flete propio</span>
                   </button>
                   <button
                     type="button"
@@ -1057,26 +1086,41 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         : 'border-outline-variant/40 bg-surface-container-low text-on-surface-variant'
                     }`}
                   >
-                    <span>No tengo flete</span>
+                    <span>No tengo flete propio</span>
                   </button>
                 </div>
-                {hasFreight && (
+                {!hasFreight && (
+                  <button
+                    type="button"
+                    onClick={() => setUsesThirdPartyFreight((current) => !current)}
+                    className={`h-11 rounded-xl border-2 text-xs font-semibold cursor-pointer ${
+                      usesThirdPartyFreight
+                        ? 'border-forest-green bg-light-green/45 text-forest-green'
+                        : 'border-outline-variant/40 bg-surface-container-low text-on-surface'
+                    }`}
+                  >
+                    {usesThirdPartyFreight ? 'Flete de tercero agregado' : 'Agregar flete de tercero'}
+                  </button>
+                )}
+                {(hasFreight || usesThirdPartyFreight) && (
                   <input
                     type="text"
                     value={freightNote}
                     onChange={(e) => setFreightNote(e.target.value)}
-                    placeholder="Ej. Camión refrigerado hacia el Cibao y Santo Domingo"
+                    placeholder="Ej. Entregas al Cibao y Santo Domingo"
                     className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green"
                   />
                 )}
-                {hasFreight && (
+                {(hasFreight || usesThirdPartyFreight) && (
                   <div className="pt-3 border-t border-surface-container flex flex-col gap-3">
                     <div>
-                      <p className="text-xs font-semibold text-on-surface">Conductores de la finca</p>
-                      <p className="text-xs text-on-surface-variant">Registra sus datos para que los clientes puedan contactarlos.</p>
+                      <p className="text-xs font-semibold text-on-surface">Conductores y transportistas</p>
+                      <p className="text-xs text-on-surface-variant">
+                        La cédula solo se guarda en tu perfil privado y no se muestra a los compradores.
+                      </p>
                     </div>
                     {drivers.map((driver, index) => (
-                      <div key={driver.id} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-2">
+                      <div key={driver.id} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_1fr_auto] gap-2">
                         <input
                           type="text"
                           required
@@ -1097,12 +1141,25 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         />
                         <input
                           type="text"
-                          value={driver.vehicle || ''}
-                          onChange={(event) => setDrivers((current) => current.map((item) => item.id === driver.id ? { ...item, vehicle: event.target.value } : item))}
-                          placeholder="Vehículo (opcional)"
-                          aria-label={`Vehículo del conductor ${index + 1}`}
+                          inputMode="numeric"
+                          autoComplete="off"
+                          required
+                          value={driver.cedula || ''}
+                          onChange={(event) => setDrivers((current) => current.map((item) => item.id === driver.id ? { ...item, cedula: event.target.value.replace(/[^0-9-]/g, '') } : item))}
+                          placeholder="Cédula (11 dígitos)"
+                          aria-label={`Cédula del conductor ${index + 1}`}
                           className="h-10 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40"
                         />
+                        <select
+                          required
+                          value={!hasFreight && usesThirdPartyFreight ? 'third_party' : driver.relationship || 'producer'}
+                          onChange={(event) => setDrivers((current) => current.map((item) => item.id === driver.id ? { ...item, relationship: event.target.value as Driver['relationship'] } : item))}
+                          aria-label={`Tipo de conductor ${index + 1}`}
+                          className="h-10 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40"
+                        >
+                          {hasFreight && <option value="producer">Propio</option>}
+                          <option value="third_party">Flete de tercero</option>
+                        </select>
                         <button
                           type="button"
                           onClick={() => setDrivers((current) => current.filter((item) => item.id !== driver.id))}
@@ -1115,7 +1172,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     ))}
                     <button
                       type="button"
-                      onClick={() => setDrivers((current) => [...current, { id: crypto.randomUUID(), name: '', phone: '', vehicle: '' }])}
+                      onClick={() => setDrivers((current) => [...current, {
+                        id: crypto.randomUUID(),
+                        name: '',
+                        phone: '',
+                        cedula: '',
+                        relationship: !hasFreight && usesThirdPartyFreight ? 'third_party' : 'producer',
+                      }])}
                       className="self-start px-3 py-2 rounded-xl bg-light-green text-forest-green text-xs font-semibold cursor-pointer"
                     >
                       Agregar conductor
@@ -1286,13 +1349,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </div>
                   <div>
                     <p className="text-xs text-on-surface-variant">Servicio de flete</p>
-                    <p className="text-sm font-headline font-bold text-on-surface">
-                      {session.hasFreight ? 'Sí tiene flete propio' : 'No tiene flete'}
+                      <p className="text-sm font-headline font-bold text-on-surface">
+                      {session.hasFreight
+                        ? 'Sí tiene flete propio'
+                        : session.usesThirdPartyFreight
+                        ? 'Flete de tercero'
+                        : 'No tiene flete'}
                     </p>
                     <p className="text-xs text-on-surface-variant mt-0.5">
                       {session.hasFreight
                         ? session.freightNote || 'Disponible para envíos directos desde la finca'
-                        : 'Los compradores retiran en la finca o coordinan transporte aparte'}
+                        : session.usesThirdPartyFreight
+                        ? session.freightNote || 'Las entregas salen con transportistas externos'
+                        : 'Los compradores retiran en la finca o puedes agregar un flete de tercero'}
                     </p>
                   </div>
                 </div>

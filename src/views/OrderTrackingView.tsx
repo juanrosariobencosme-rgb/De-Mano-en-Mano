@@ -43,8 +43,10 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
           <button
             type="button"
             onClick={() => onOpenChat(order)}
-            className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-pure-white cursor-pointer"
+            aria-label="Abrir chat con el productor"
+            className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-pure-white cursor-pointer"
           >
+            <MessageCircle className="w-4 h-4" />
             Contactar al productor
           </button>
           {producer?.phone && (
@@ -209,42 +211,53 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
               </div>
             </div>
 
-            <div className={`grid ${tracking.driverPhone ? 'grid-cols-3' : 'grid-cols-1'} gap-2.5`}>
-              {tracking.driverPhone && (
-                <a
-                  href={`tel:${tracking.driverPhone}`}
-                  aria-label={`Llamar a ${tracking.driverName || 'el conductor'}`}
-                  className="h-11 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold flex items-center justify-center gap-1 transition-colors"
-                >
-                  <Phone className="w-4 h-4 text-forest-green" />
-                  <span className="hidden sm:inline">Llamar</span>
-                </a>
-              )}
-              {tracking.driverPhone && (
-                <a
-                  href={driverWhatsappUrl}
-                  aria-label={`Contactar por WhatsApp a ${tracking.driverName || 'el conductor'}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="h-11 rounded-xl bg-light-green hover:bg-light-green/80 text-forest-green text-xs font-semibold flex items-center justify-center gap-1 transition-colors"
-                >
-                  <WhatsAppIcon className="w-4 h-4" />
-                  <span className="hidden sm:inline">WhatsApp</span>
-                </a>
-              )}
+            <div className={`grid gap-2.5 ${tracking.driverPhone ? 'grid-cols-3' : 'grid-cols-1'}`}>
               <button
                 type="button"
                 onClick={() => onOpenChat(order)}
-                className="h-11 rounded-xl bg-forest-green hover:bg-primary text-pure-white text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                aria-label="Abrir chat del pedido"
+                className="h-11 rounded-xl bg-primary text-pure-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
               >
                 <MessageCircle className="w-4 h-4" />
-                <span>Chatear</span>
+                <span>Chat</span>
               </button>
+              {tracking.driverPhone && (
+                <>
+                  <a
+                    href={`tel:${tracking.driverPhone}`}
+                    aria-label={`Llamar a ${tracking.driverName || 'el conductor'}`}
+                    className="h-11 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold flex items-center justify-center gap-1 transition-colors"
+                  >
+                    <Phone className="w-4 h-4 text-forest-green" />
+                    <span>Llamar</span>
+                  </a>
+                  <a
+                    href={driverWhatsappUrl}
+                    aria-label={`Contactar por WhatsApp a ${tracking.driverName || 'el conductor'}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-11 rounded-xl bg-light-green hover:bg-light-green/80 text-forest-green text-xs font-semibold flex items-center justify-center gap-1 transition-colors"
+                  >
+                    <WhatsAppIcon className="w-4 h-4" />
+                    <span>WhatsApp</span>
+                  </a>
+                </>
+              )}
             </div>
+
             {producer?.phone && (
               <div className="pt-3 border-t border-surface-container">
                 <p className="text-xs font-semibold text-on-surface mb-2">Contactar a la finca</p>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenChat(order)}
+                    aria-label="Chatear con la finca"
+                    className="h-10 rounded-xl bg-primary text-pure-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    Chat
+                  </button>
                   <a href={`tel:${producer.phone}`} className="h-10 rounded-xl bg-surface-container text-on-surface text-xs font-semibold flex items-center justify-center gap-1.5">
                     <Phone className="w-4 h-4 text-forest-green" />
                     Llamar

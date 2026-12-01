@@ -366,7 +366,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     {
       value: 'tarjeta' as const,
       label: 'Tarjeta',
-      description: 'Coordina el cobro con el productor. La app todavía no procesa pagos con tarjeta.',
+      description: 'Coordina el cobro con el productor. La app no procesa pagos ni verifica la titularidad de la tarjeta.',
       icon: CreditCard,
     },
     {

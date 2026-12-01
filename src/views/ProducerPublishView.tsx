@@ -8,7 +8,6 @@ import {
   LocateFixed,
   MapPin,
   Package,
-  ScanLine,
   Sprout,
   Tag,
   X,
@@ -20,12 +19,8 @@ import {
   Product,
   ProductCategory,
   UserSession,
-  ProductQualityAssessment,
-  ProductQualityGrade,
-  WarrantyPolicy,
 } from '../types';
-import { getWarrantyPolicyDescription, warrantyPolicyOptions } from '../utils/warranty';
-import { apiUrl } from '../utils/api';
+import { toPublicDrivers } from '../utils/drivers';
 
 interface ProducerPublishViewProps {
   session: UserSession;
@@ -61,12 +56,7 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
   const [organic, setOrganic] = useState(false);
   const [selectedImage, setSelectedImage] = useState('');
   const [illustration, setIllustration] = useState<IllustrationKind>('farm');
-  const [warrantyPolicy, setWarrantyPolicy] = useState<WarrantyPolicy | ''>('');
-  const [warrantyCustomTerms, setWarrantyCustomTerms] = useState('');
-  const [warrantyConsent, setWarrantyConsent] = useState(false);
-  const [qualityAssessment, setQualityAssessment] = useState<ProductQualityAssessment | null>(null);
-  const [isScanningQuality, setIsScanningQuality] = useState(false);
-  const [qualityError, setQualityError] = useState('');
+  const [imageError, setImageError] = useState('');
   const [isPublishing, setIsPublishing] = useState(false);
   const [publishError, setPublishError] = useState('');
   const varietyOptions = getProductVarieties(name);
@@ -76,12 +66,11 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) {
-      setQualityError('Elige una imagen de hasta 8 MB para revisar la calidad.');
+      setImageError('Elige una imagen de hasta 8 MB.');
       e.target.value = '';
       return;
     }
-    setQualityAssessment(null);
-    setQualityError('');
+    setImageError('');
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -93,67 +82,23 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
           canvas.height = Math.max(1, Math.round(image.height * scale));
           const context = canvas.getContext('2d');
           if (!context) {
-            setQualityError('No se pudo procesar la foto seleccionada.');
+            setImageError('No se pudo procesar la foto seleccionada.');
             return;
           }
           context.drawImage(image, 0, 0, canvas.width, canvas.height);
           const compressedImage = canvas.toDataURL('image/jpeg', 0.68);
           if (compressedImage.length > 1_800_000) {
-            setQualityError('La imagen comprimida todavía es demasiado grande. Prueba con otra foto.');
+            setImageError('La imagen comprimida todavía es demasiado grande. Prueba con otra foto.');
             return;
           }
           setSelectedImage(compressedImage);
         };
-        image.onerror = () => setQualityError('No se pudo abrir la imagen seleccionada.');
+        image.onerror = () => setImageError('No se pudo abrir la imagen seleccionada.');
         image.src = reader.result;
       }
     };
-    reader.onerror = () => setQualityError('No se pudo leer la imagen seleccionada.');
+    reader.onerror = () => setImageError('No se pudo leer la imagen seleccionada.');
     reader.readAsDataURL(file);
-  };
-
-  const handleQualityScan = async () => {
-    if (!selectedImage || isScanningQuality) return;
-    setIsScanningQuality(true);
-    setQualityError('');
-    setQualityAssessment(null);
-    try {
-      const response = await fetch(apiUrl('/api/products/quality-scan'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageDataUrl: selectedImage }),
-      });
-      const result = await response.json() as {
-        grade?: ProductQualityGrade;
-        reason?: string;
-        scannedAt?: string;
-        scanToken?: string;
-        error?: string;
-      };
-      if (!response.ok) {
-        throw new Error(result.error || 'No se pudo completar la revisión visual.');
-      }
-      if (
-        !result.grade ||
-        !['alta', 'buena', 'regular', 'mala'].includes(result.grade) ||
-        typeof result.reason !== 'string' ||
-        typeof result.scanToken !== 'string'
-      ) {
-        throw new Error('El servicio de IA devolvió una evaluación inválida.');
-      }
-      setQualityAssessment({
-        grade: result.grade,
-        reason: result.reason,
-        scannedAt: result.scannedAt || new Date().toISOString(),
-        scanToken: result.scanToken,
-      });
-    } catch (error: unknown) {
-      setQualityError(
-        error instanceof Error ? error.message : 'No se pudo completar la revisión visual.'
-      );
-    } finally {
-      setIsScanningQuality(false);
-    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -163,12 +108,8 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
     const parsedStock = Number(stock);
     if (!category || !selectedVariety || !Number.isFinite(parsedPrice) || parsedPrice <= 0 ||
       !Number.isFinite(parsedStock) || parsedStock <= 0 || !province || !municipality || !unit ||
-      !warrantyPolicy || !warrantyConsent ||
-      (warrantyPolicy === 'custom' && !warrantyCustomTerms.trim()) ||
-      !selectedImage ||
-      !qualityAssessment ||
-      !['alta', 'buena'].includes(qualityAssessment.grade)) {
-      setPublishError('Completa los campos, escanea una foto y acepta la garantía para publicar.');
+      !selectedImage) {
+      setPublishError('Completa los campos obligatorios y agrega una foto para publicar.');
       return;
     }
     setPublishError('');
@@ -186,8 +127,8 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
       producerName: session.name,
       producerPhone: session.phone,
       producerAvatarUrl: session.avatarUrl,
-      producerDrivers: session.hasFreight ? session.drivers : [],
-      producerHasFreight: session.hasFreight,
+      producerDrivers: toPublicDrivers(session.drivers),
+      producerHasFreight: Boolean(session.hasFreight || session.usesThirdPartyFreight),
       producerFreightNote: session.freightNote,
       farmName: session.farmName || session.name,
       location: `${municipality}, ${province}`,
@@ -200,10 +141,6 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
       imageUrl: selectedImage || undefined,
       illustration,
       availability,
-      warrantyPolicy,
-      warrantyCustomTerms: warrantyPolicy === 'custom' ? warrantyCustomTerms.trim() : undefined,
-      producerWarrantyAcceptedAt: new Date().toISOString(),
-      qualityAssessment,
       publishedAgo: 'Ahora mismo',
       reviews: [],
     };
@@ -469,94 +406,12 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
           </div>
         </div>
 
-        <section className="rounded-2xl border border-outline-variant/30 bg-pure-white p-4 flex flex-col gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-on-surface">Garantía del producto</h3>
-            <p className="mt-1 text-xs text-on-surface-variant">
-              Elige las condiciones que aceptas ofrecer. El comprador las verá y deberá aceptarlas antes de ordenar.
-            </p>
-          </div>
-          <select
-            required
-            value={warrantyPolicy}
-            onChange={(event) => {
-              setWarrantyPolicy(event.target.value as WarrantyPolicy | '');
-              setWarrantyConsent(false);
-            }}
-            className="w-full h-12 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface"
-          >
-            <option value="">Selecciona una condición</option>
-            {warrantyPolicyOptions.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-          {warrantyPolicy && (
-            <p className="rounded-xl bg-light-green/35 p-3 text-sm text-on-surface">
-              {getWarrantyPolicyDescription(warrantyPolicy, warrantyCustomTerms)}
-            </p>
-          )}
-          {warrantyPolicy === 'custom' && (
-            <textarea
-              required
-              rows={3}
-              value={warrantyCustomTerms}
-              onChange={(event) => setWarrantyCustomTerms(event.target.value)}
-              placeholder="Escribe cuándo aplica, qué cubre y cómo se solicita la garantía."
-              className="w-full p-3 rounded-xl bg-surface-container-low text-sm text-on-surface resize-y"
-            />
-          )}
-          {warrantyPolicy === 'protection_fee_7_percent' && (
-            <p className="text-xs text-amber-900">
-              Se añadirá y mostrará un recargo del 7% sobre este producto en el resumen de compra.
-            </p>
-          )}
-          <label className="flex items-start gap-3 rounded-xl bg-surface-container-low p-3 text-sm text-on-surface">
-            <input
-              type="checkbox"
-              required
-              checked={warrantyConsent}
-              onChange={(event) => setWarrantyConsent(event.target.checked)}
-              className="mt-1 h-5 w-5 accent-forest-green"
-            />
-            <span>Acepto cumplir estas condiciones para este producto y atender los reclamos que correspondan.</span>
-          </label>
-        </section>
-
         {/* Photos Section */}
         <div className="flex flex-col gap-2">
           <label className="text-sm font-semibold text-on-surface">
             Fotografías de la cosecha
           </label>
-          <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low p-3 flex flex-col gap-2.5">
-            <p className="text-sm text-on-surface">
-              Revisión visual preliminar con IA. No certifica inocuidad ni calidad interna del alimento.
-            </p>
-            <p className="text-xs text-on-surface-variant">
-              Al escanear, la foto se envía temporalmente a Gemini para evaluarla. No incluyas personas ni documentos.
-            </p>
-            <button
-              type="button"
-              onClick={() => void handleQualityScan()}
-              disabled={!selectedImage || isScanningQuality}
-              className="min-h-11 rounded-xl bg-forest-green px-4 text-sm font-semibold text-pure-white inline-flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              <ScanLine className="h-4 w-4" />
-              {isScanningQuality ? 'Revisando foto…' : 'Escanear calidad con IA'}
-            </button>
-            {qualityAssessment && (
-              <p className={`rounded-lg p-3 text-sm font-semibold ${
-                qualityAssessment.grade === 'alta' || qualityAssessment.grade === 'buena'
-                  ? 'bg-light-green text-forest-green'
-                  : 'bg-error-container text-error'
-              }`}>
-                Calidad visual: {qualityAssessment.grade.toUpperCase()} · {qualityAssessment.reason}
-                {qualityAssessment.grade === 'regular' || qualityAssessment.grade === 'mala'
-                  ? ' · No se puede publicar.'
-                  : ' · Puedes publicar.'}
-              </p>
-            )}
-            {qualityError && <p role="alert" className="text-sm text-error">{qualityError}</p>}
-          </div>
+          {imageError && <p role="alert" className="text-sm text-error">{imageError}</p>}
 
           <input
             ref={fileInputRef}
@@ -579,8 +434,7 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
                   type="button"
                   onClick={() => {
                     setSelectedImage('');
-                    setQualityAssessment(null);
-                    setQualityError('');
+                    setImageError('');
                   }}
                   aria-label="Quitar foto"
                   className="absolute top-1.5 right-1.5 w-6 h-6 bg-inverse-surface/80 text-pure-white rounded-full flex items-center justify-center cursor-pointer"
@@ -682,12 +536,7 @@ export const ProducerPublishView: React.FC<ProducerPublishViewProps> = ({
           </button>
           <button
             type="submit"
-            disabled={
-              isPublishing ||
-              !qualityAssessment ||
-              (qualityAssessment.grade !== 'alta' && qualityAssessment.grade !== 'buena') ||
-              isScanningQuality
-            }
+            disabled={isPublishing}
             className="flex-1 h-12 rounded-xl bg-primary text-pure-white text-sm font-semibold shadow-sm hover:bg-primary-container transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
           >
             <span>{isPublishing ? 'Publicando…' : 'Publicar producto'}</span>
