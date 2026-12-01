@@ -35,9 +35,19 @@ function assertAndroidApiBaseUrl(value: string | undefined): void {
 }
 
 export default defineConfig(({ mode }) => {
+  const environment = loadEnv(mode, process.cwd(), 'VITE_');
+  const apiBaseUrl = (
+    process.env.VITE_API_BASE_URL ||
+    environment.VITE_API_BASE_URL ||
+    ''
+  ).trim();
+
   if (mode === 'android') {
-    assertAndroidApiBaseUrl(
-      loadEnv(mode, process.cwd(), 'VITE_').VITE_API_BASE_URL?.trim()
+    assertAndroidApiBaseUrl(apiBaseUrl);
+  }
+  if (mode === 'android-demo' && apiBaseUrl) {
+    throw new Error(
+      'Android demo builds must not set VITE_API_BASE_URL. Use the android mode for a connected build.'
     );
   }
 

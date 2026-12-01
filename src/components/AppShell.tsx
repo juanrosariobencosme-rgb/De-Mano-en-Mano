@@ -14,6 +14,7 @@ import {
   User,
 } from 'lucide-react';
 import { AppView, UserRole, UserSession } from '../types';
+import { isAndroidDemoBuild } from '../utils/api';
 import { OfflineIndicator } from './OfflineIndicator';
 
 interface AppShellProps {
@@ -191,6 +192,15 @@ export const AppShell: React.FC<AppShellProps> = ({
           )}
         </div>
       </header>
+
+      {isAndroidDemoBuild && (
+        <div
+          role="status"
+          className="bg-warm-orange px-3 py-2 text-center text-xs font-semibold text-pure-white"
+        >
+          DEMO: pedidos, mensajes, reclamos e inventario no se sincronizan entre dispositivos.
+        </div>
+      )}
 
       <OfflineIndicator />
 

@@ -1,4 +1,8 @@
-const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+export const isAndroidDemoBuild = import.meta.env.MODE === 'android-demo';
+
+const RAW_API_BASE = isAndroidDemoBuild
+  ? ''
+  : (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
 
 export function apiUrl(path: string): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;

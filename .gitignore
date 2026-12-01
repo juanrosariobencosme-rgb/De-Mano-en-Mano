@@ -7,5 +7,6 @@ coverage/
 .env*
 !.env.example
 !.env.android
+!.env.android-demo
 .data/
 .gmp_cache/

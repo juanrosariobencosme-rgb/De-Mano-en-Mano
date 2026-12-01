@@ -4,7 +4,24 @@ El proyecto ya incluye tanto la compilación web optimizada (`dist/`) con soport
 
 ## 1. Generar el APK o Android App Bundle (.aab) para tu página oficial o Google Play
 
-1. Para que pedidos, inventario compartido, reclamos y mensajes funcionen en un APK instalado, define el origen HTTPS público del backend antes de compilar:
+### APK de demostración sin backend
+
+Este modo permite instalar y recorrer la interfaz sin un servidor. Muestra un aviso permanente y desactiva la sincronización de inventario y WebSocket. Los pedidos, mensajes y reclamos no se comparten entre usuarios ni dispositivos; las acciones que requieren el servidor pueden no completarse. No uses esta APK como versión de producción.
+
+En Windows PowerShell:
+
+```powershell
+npm run build:android:demo
+Push-Location android
+.\gradlew.bat assembleDebug
+Pop-Location
+```
+
+La salida se genera en `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+### APK conectada a un backend
+
+Para que pedidos, inventario compartido, reclamos y mensajes funcionen en un APK instalado, define el origen HTTPS público del backend antes de compilar:
    ```bash
    export VITE_API_BASE_URL="https://api.tu-dominio.do"
    ```

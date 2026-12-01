@@ -26,7 +26,7 @@ import {
   ToastNotification,
   UserSession,
 } from './types';
-import { apiUrl, wsUrl } from './utils/api';
+import { apiUrl, isAndroidDemoBuild, wsUrl } from './utils/api';
 import { LoginView, RegisterView } from './views/AuthView';
 import { BuyerHomeView } from './views/BuyerHomeView';
 import { CartView } from './views/CartView';
@@ -417,6 +417,8 @@ export default function App() {
 
   // Sync the latest stock from the server on mount and every 30 seconds.
   useEffect(() => {
+    if (isAndroidDemoBuild) return;
+
     const syncStock = () => {
       fetch(apiUrl('/api/products'))
         .then((res) => (res.ok ? res.json() : null))
@@ -454,6 +456,8 @@ export default function App() {
 
   // Real-time WebSocket connection for multi-user chat, stock & live tracking
   useEffect(() => {
+    if (isAndroidDemoBuild) return;
+
     let closed = false;
     let reconnectTimer: number | undefined;
 
@@ -694,6 +698,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (isAndroidDemoBuild) return;
     if (!session.isAuthenticated || session.role !== 'producer') return;
     const producerId = `producer:${session.email.trim().toLowerCase()}`;
     const controller = new AbortController();
