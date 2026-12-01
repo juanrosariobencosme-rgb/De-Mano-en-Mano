@@ -368,9 +368,9 @@
           <tr>
             <th>Pagos</th>
             <td>
-              El formulario de tarjeta llama al endpoint configurable
-              <code>VITE_API_URL/api/payments/card</code>. El proveedor de pagos no
-              queda identificado en el código revisado.
+              El checkout registra el método acordado con el productor. No hay
+              pasarela integrada ni cobro con tarjeta, confirmación automática
+              de transferencias o reembolsos.
             </td>
           </tr>
         </tbody>
@@ -385,7 +385,8 @@
         <li>
           <strong>Estado del servidor:</strong> pedidos, chats, reclamos, productos
           y seguimiento se persisten en el archivo JSON local
-          <code>.data/realtime_state.json</code>.
+          <code>.data/realtime_state.json</code> (el directorio puede configurarse
+          con <code>DATA_DIR</code>).
         </li>
         <li>
           <strong>Datos del dispositivo:</strong> algunos datos de sesión y de la
@@ -396,6 +397,28 @@
           (<code>pg</code>, <code>drizzle-orm</code> y <code>drizzle-kit</code>),
           pero no se encontró una conexión activa ni un esquema de aplicación
           utilizándolas. No se presenta PostgreSQL como base de datos operativa.
+        </li>
+      </ul>
+
+      <h2>Estado de preparación para producción</h2>
+      <ul>
+        <li>
+          Los APK requieren un backend desplegado con HTTPS configurado mediante
+          <code>VITE_API_BASE_URL</code>. El build Android se detiene si falta esa
+          configuración.
+        </li>
+        <li>
+          La API REST y WebSocket no verifican todavía los tokens de Firebase ni
+          aplican autorización por usuario/rol; no se deben exponer a compradores
+          reales hasta cerrar ese requisito.
+        </li>
+        <li>
+          El estado operativo se guarda en un JSON local, no en una base de datos
+          compartida y durable para producción.
+        </li>
+        <li>
+          Los pagos, reembolsos, notificaciones push y verificación de cuentas no
+          están integrados como servicios automáticos.
         </li>
       </ul>
 
@@ -410,6 +433,7 @@
           <code>npm run build</code>, ambos completados correctamente. La
           compilación informa una advertencia de tamaño de bundle superior a 500 kB.
         </li>
+        <li>No hay pruebas automatizadas de integración para los flujos completos.</li>
       </ul>
 
       <h2>Capturas de pantalla móvil</h2>

@@ -34,6 +34,11 @@ import { MediaCard } from '../components/MediaCard';
 import { apiUrl } from '../utils/api';
 import { getDrivingDistanceKm } from '../utils/routing';
 import { getWarrantyPolicyDescription } from '../utils/warranty';
+import {
+  formatDominicanPhone,
+  isValidDominicanPhone,
+  normalizeDominicanPhone,
+} from '../utils/phone';
 
 const FREIGHT_RATE_PER_KM = 75;
 
@@ -418,6 +423,10 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         );
         return;
       }
+      if (!isValidDominicanPhone(phone)) {
+        setFormError('Ingresa un teléfono válido con el formato 000-000-0000.');
+        return;
+      }
       setFormError(null);
       setStep(2);
       return;
@@ -515,7 +524,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         buyerName: fullName.trim(),
         buyerEmail: session.email,
         buyerInitials: initials,
-        buyerPhone: phone.trim(),
+        buyerPhone: normalizeDominicanPhone(phone),
         buyerAddress:
           deliveryMethodForProducer(producer.id) === 'domicilio'
             ? address.trim()
@@ -683,9 +692,12 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               <Phone className="w-4 h-4 text-outline shrink-0" />
               <input
                 type="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="Tu número de teléfono"
+                inputMode="numeric"
+                maxLength={12}
+                pattern="[0-9]{3}-[0-9]{3}-[0-9]{4}"
+                value={formatDominicanPhone(phone)}
+                onChange={(e) => setPhone(formatDominicanPhone(e.target.value))}
+                placeholder="000-000-0000"
                 className="bg-transparent w-full outline-none text-sm text-on-surface"
               />
             </div>

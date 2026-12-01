@@ -31,5 +31,15 @@ export function toPublicDrivers(drivers?: Driver[]): PublicDriver[] {
 }
 
 export function isValidDominicanCedula(value: string): boolean {
-  return value.replace(/\D/g, '').length === 11;
+  return (
+    (/^\d{11}$/.test(value) || /^\d{3}-\d{7}-\d$/.test(value)) &&
+    value.replace(/\D/g, '').length === 11
+  );
+}
+
+export function formatDominicanCedula(value: string): string {
+  const digits = value.replace(/\D/g, '').slice(0, 11);
+  if (digits.length <= 3) return digits;
+  if (digits.length <= 10) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+  return `${digits.slice(0, 3)}-${digits.slice(3, 10)}-${digits.slice(10)}`;
 }

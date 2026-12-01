@@ -23,6 +23,11 @@ import {
 import type { User } from 'firebase/auth';
 import { DR_PROVINCES, getMunicipalitiesByProvince } from '../data/dominicanLocations';
 import { UserRole, UserSession } from '../types';
+import {
+  formatDominicanPhone,
+  isValidDominicanPhone,
+  normalizeDominicanPhone,
+} from '../utils/phone';
 
 const REGISTERED_ACCOUNTS_KEY = 'mano_a_mano_accounts_v1';
 const REMEMBERED_LOGIN_KEY = 'mano_a_mano_remembered_login_v1';
@@ -215,13 +220,18 @@ const GoogleAuthPanel: React.FC<GoogleAuthPanelProps> = ({
     if (!googleUser) return;
     setIsSubmitting(true);
     setGoogleError('');
+    if (!isValidDominicanPhone(phone)) {
+      setGoogleError('Ingresa un teléfono válido con el formato 000-000-0000.');
+      setIsSubmitting(false);
+      return;
+    }
     const profile: Omit<UserSession, 'isAuthenticated'> =
       role === 'producer'
         ? {
             role,
             name: name.trim(),
             email: googleUser.email || '',
-            phone: phone.trim(),
+            phone: normalizeDominicanPhone(phone),
             location: `${municipality}, ${province}`,
             farmName: farmName.trim(),
             hasFreight: false,
@@ -230,7 +240,7 @@ const GoogleAuthPanel: React.FC<GoogleAuthPanelProps> = ({
             role,
             name: name.trim(),
             email: googleUser.email || '',
-            phone: phone.trim(),
+            phone: normalizeDominicanPhone(phone),
             location: `${municipality}, ${province}`,
           };
     try {
@@ -328,10 +338,13 @@ const GoogleAuthPanel: React.FC<GoogleAuthPanelProps> = ({
           <input
             required
             type="tel"
+            inputMode="numeric"
+            maxLength={12}
+            pattern="[0-9]{3}-[0-9]{3}-[0-9]{4}"
             autoComplete="tel"
-            value={phone}
-            onChange={(event) => setPhone(event.target.value)}
-            placeholder="Teléfono / WhatsApp"
+            value={formatDominicanPhone(phone)}
+            onChange={(event) => setPhone(formatDominicanPhone(event.target.value))}
+            placeholder="000-000-0000"
             aria-label="Teléfono o WhatsApp"
             className="h-11 rounded-xl border border-outline-variant/40 bg-pure-white px-3.5 text-sm outline-none focus:border-forest-green"
           />
@@ -702,6 +715,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    if (!isValidDominicanPhone(phone)) {
+      setAuthError('Ingresa un teléfono válido con el formato 000-000-0000.');
+      return;
+    }
     if (password.length < 8) {
       setAuthError('La contraseña debe tener al menos 8 caracteres.');
       return;
@@ -718,7 +735,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             role: 'producer',
             name: name.trim(),
             email: email.trim().toLowerCase(),
-            phone: phone.trim(),
+            phone: normalizeDominicanPhone(phone),
             location: formattedLocation,
             farmName: farmName.trim(),
             hasFreight,
@@ -730,7 +747,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             role: 'buyer',
             name: name.trim(),
             email: email.trim().toLowerCase(),
-            phone: phone.trim(),
+            phone: normalizeDominicanPhone(phone),
             location: formattedLocation,
           };
     try {
@@ -952,9 +969,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             <input
               type="tel"
               required
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="+1 (809) 000-0000"
+              inputMode="numeric"
+              maxLength={12}
+              pattern="[0-9]{3}-[0-9]{3}-[0-9]{4}"
+              autoComplete="tel"
+              value={formatDominicanPhone(phone)}
+              onChange={(e) => setPhone(formatDominicanPhone(e.target.value))}
+              placeholder="000-000-0000"
               className="w-full h-11 bg-surface-container-low pl-10 pr-4 rounded-xl text-sm text-on-surface border border-outline-variant/30 focus:border-forest-green focus:bg-pure-white outline-none"
             />
           </div>

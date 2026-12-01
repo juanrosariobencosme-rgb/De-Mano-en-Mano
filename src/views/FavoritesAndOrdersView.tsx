@@ -29,7 +29,12 @@ import { DR_PROVINCES, getMunicipalitiesByProvince } from '../data/dominicanLoca
 import { AppView, Driver, Order, OrderItem, OrderStatus, Product, UserSession } from '../types';
 import { formatCurrency, formatCurrencyCompact } from '../utils/format';
 import { isProductAvailableForPurchase } from '../utils/productAvailability';
-import { isValidDominicanCedula } from '../utils/drivers';
+import { formatDominicanCedula, isValidDominicanCedula } from '../utils/drivers';
+import {
+  formatDominicanPhone,
+  isValidDominicanPhone,
+  normalizeDominicanPhone,
+} from '../utils/phone';
 import { MediaCard } from '../components/MediaCard';
 
 /* -------------------- FAVORITES VIEW -------------------- */
@@ -766,6 +771,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       bankAccountHolder,
       bankAccountNumber,
     ].some((value) => value.trim());
+    if (!isValidDominicanPhone(phone || session.phone)) {
+      setProfileError('Ingresa un teléfono válido con el formato 000-000-0000.');
+      return;
+    }
     if (
       isProducer &&
       hasBankDetails &&
@@ -779,7 +788,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       drivers.some(
         (driver) =>
           !driver.name.trim() ||
-          !driver.phone.trim() ||
+          !isValidDominicanPhone(driver.phone) ||
           !isValidDominicanCedula(driver.cedula || '')
       )
     ) {
@@ -790,7 +799,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     if (isProducer) {
       onUpdateProfile({
         name: name.trim() || session.name,
-        phone: phone.trim() || session.phone,
+        phone: normalizeDominicanPhone(phone || session.phone),
         email: email.trim() || session.email,
         farmName: farmName.trim() || undefined,
         location: formattedLocation,
@@ -798,6 +807,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         usesThirdPartyFreight: hasFreight ? false : usesThirdPartyFreight,
         drivers: drivers.map((driver) => ({
           ...driver,
+          phone: normalizeDominicanPhone(driver.phone),
+          cedula: formatDominicanCedula(driver.cedula || ''),
           relationship:
             !hasFreight && usesThirdPartyFreight
               ? 'third_party'
@@ -821,7 +832,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     } else {
       onUpdateProfile({
         name: name.trim() || session.name,
-        phone: phone.trim() || session.phone,
+        phone: normalizeDominicanPhone(phone || session.phone),
         email: email.trim() || session.email,
         location: formattedLocation,
       });
@@ -981,9 +992,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <input
                   type="tel"
                   required
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="Tu número de teléfono"
+                  inputMode="numeric"
+                  maxLength={12}
+                  pattern="[0-9]{3}-[0-9]{3}-[0-9]{4}"
+                  value={formatDominicanPhone(phone)}
+                  onChange={(e) => setPhone(formatDominicanPhone(e.target.value))}
+                  placeholder="000-000-0000"
                   className="h-11 px-3.5 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40 outline-none focus:border-forest-green tabular-nums"
                 />
               </div>
@@ -1133,20 +1147,25 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         <input
                           type="tel"
                           required
-                          value={driver.phone}
-                          onChange={(event) => setDrivers((current) => current.map((item) => item.id === driver.id ? { ...item, phone: event.target.value } : item))}
-                          placeholder="Teléfono"
+                          inputMode="numeric"
+                          maxLength={12}
+                          pattern="[0-9]{3}-[0-9]{3}-[0-9]{4}"
+                          value={formatDominicanPhone(driver.phone)}
+                          onChange={(event) => setDrivers((current) => current.map((item) => item.id === driver.id ? { ...item, phone: formatDominicanPhone(event.target.value) } : item))}
+                          placeholder="000-000-0000"
                           aria-label={`Teléfono del conductor ${index + 1}`}
                           className="h-10 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40"
                         />
                         <input
                           type="text"
                           inputMode="numeric"
+                          maxLength={13}
+                          pattern="([0-9]{11}|[0-9]{3}-[0-9]{7}-[0-9])"
                           autoComplete="off"
                           required
-                          value={driver.cedula || ''}
-                          onChange={(event) => setDrivers((current) => current.map((item) => item.id === driver.id ? { ...item, cedula: event.target.value.replace(/[^0-9-]/g, '') } : item))}
-                          placeholder="Cédula (11 dígitos)"
+                          value={formatDominicanCedula(driver.cedula || '')}
+                          onChange={(event) => setDrivers((current) => current.map((item) => item.id === driver.id ? { ...item, cedula: formatDominicanCedula(event.target.value) } : item))}
+                          placeholder="000-0000000-0"
                           aria-label={`Cédula del conductor ${index + 1}`}
                           className="h-10 px-3 rounded-xl bg-surface-container-low text-sm text-on-surface border border-outline-variant/40"
                         />

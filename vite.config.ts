@@ -2,14 +2,45 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export default defineConfig(() => {
+function assertAndroidApiBaseUrl(value: string | undefined): void {
+  const errorMessage =
+    'Android build requires VITE_API_BASE_URL to be the HTTPS origin of the deployed API. See ANDROID_BUILD.md.';
+
+  if (!value) {
+    throw new Error(errorMessage);
+  }
+
+  try {
+    const apiUrl = new URL(value);
+    if (
+      apiUrl.protocol !== 'https:' ||
+      apiUrl.username ||
+      apiUrl.password ||
+      apiUrl.pathname !== '/' ||
+      apiUrl.search ||
+      apiUrl.hash
+    ) {
+      throw new Error(errorMessage);
+    }
+  } catch {
+    throw new Error(errorMessage);
+  }
+}
+
+export default defineConfig(({ mode }) => {
+  if (mode === 'android') {
+    assertAndroidApiBaseUrl(
+      loadEnv(mode, process.cwd(), 'VITE_').VITE_API_BASE_URL?.trim()
+    );
+  }
+
   return {
     plugins: [
       react(),

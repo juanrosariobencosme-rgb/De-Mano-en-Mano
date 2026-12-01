@@ -23,7 +23,7 @@ import { countActiveDriverTrips, MAX_ACTIVE_TRIPS_PER_DRIVER } from './src/utils
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DATA_DIR = path.resolve(__dirname, '.data');
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, '.data'));
 const STATE_FILE = path.join(DATA_DIR, 'realtime_state.json');
 const DEMO_PRODUCT_ID = /^(marisco|fruta|vegetal|tuber|grano|lacteo|huevos)-/i;
 const DEMO_ORDER_ID = /^DEMO-MM-/i;
@@ -189,8 +189,9 @@ function loadServerState(): ServerState {
         claims: Array.isArray(parsed.claims) ? parsed.claims.filter(isClaim) : [],
       };
     }
-  } catch {
-    // Start with an empty state when persisted data cannot be read.
+  } catch (error) {
+    console.error(`Could not load persisted server state from ${STATE_FILE}.`, error);
+    throw error;
   }
   return fallback;
 }
@@ -199,13 +200,21 @@ let state: ServerState = loadServerState();
 persistState();
 
 function persistState() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const temporaryStateFile = `${STATE_FILE}.${process.pid}.tmp`;
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(temporaryStateFile, JSON.stringify(state, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+    fs.renameSync(temporaryStateFile, STATE_FILE);
+  } catch (error) {
+    try {
+      fs.rmSync(temporaryStateFile, { force: true });
+    } catch (cleanupError) {
+      console.error(`Could not remove temporary state file ${temporaryStateFile}.`, cleanupError);
     }
-    fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf-8');
-  } catch {
-    // Non-fatal persistence warning
+    throw error;
   }
 }
 
